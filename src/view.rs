@@ -21,6 +21,42 @@ pub struct TaskItem {
     pub tone: i32,
     /// The task's GitHub page (see [`github_link`]); only the web view shows links.
     pub link: Option<String>,
+    #[serde(flatten)]
+    pub who: Who,
+}
+
+/// Who works on a row: shown as an avatar (or an initial) in place of the source badge.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Who {
+    /// The agent's id from `[agents]`; empty when the reporter named nobody.
+    pub agent: String,
+    /// Its name, e.g. "Suseł"; empty with `agent`.
+    pub name: String,
+    /// The web view's URL of its avatar, when the config has one.
+    pub avatar: Option<String>,
+}
+
+impl Who {
+    pub fn of(agent: Option<&str>, config: &Config) -> Self {
+        let Some(id) = agent.filter(|a| !a.is_empty()) else {
+            return Self::default();
+        };
+        let has_avatar = config
+            .agents
+            .get(id)
+            .and_then(|a| a.avatar.as_deref())
+            .is_some_and(|p| !p.trim().is_empty());
+        Self {
+            agent: id.to_owned(),
+            name: mask(&config.agent_name(id)),
+            avatar: has_avatar.then(|| format!("avatar/{id}")),
+        }
+    }
+
+    /// The name as the first part of a row's meta line.
+    fn part(&self) -> Option<String> {
+        (!self.name.is_empty()).then(|| self.name.clone())
+    }
 }
 
 /// A row of "Needs you".
@@ -32,6 +68,8 @@ pub struct NeedItem {
     pub age: String,
     pub tone: i32,
     pub link: Option<String>,
+    #[serde(flatten)]
+    pub who: Who,
 }
 
 /// A recently finished task.
@@ -43,6 +81,8 @@ pub struct DoneItem {
     pub age: String,
     pub tone: i32,
     pub link: Option<String>,
+    #[serde(flatten)]
+    pub who: Who,
 }
 
 /// A gauge with its 30-minute sparkline.
@@ -112,8 +152,8 @@ pub fn dashboard(
         Fit::Screen => (TASK_ROWS, NEED_ROWS),
         Fit::All => (usize::MAX, usize::MAX),
     };
-    let (tasks, tasks_hint) = task_items(snap, now, stale, task_max);
-    let (needs, needs_hint) = need_items(snap, now, need_max);
+    let (tasks, tasks_hint) = task_items(snap, config, now, stale, task_max);
+    let (needs, needs_hint) = need_items(snap, config, now, need_max);
     let done_max = match fit {
         Fit::Screen => done_rows(
             needs.len(),
@@ -122,7 +162,7 @@ pub fn dashboard(
         ),
         Fit::All => config.tasks.finished_rows,
     };
-    let (done, done_hint) = done_items(snap, now, done_max);
+    let (done, done_hint) = done_items(snap, config, now, done_max);
     let mood = mood(&s.health, snap);
     let (mascot_caption, mascot_tone) = mascot_caption(mood, snap);
     Dashboard {
@@ -197,7 +237,9 @@ fn kind_label(kind: Option<&str>) -> Option<String> {
         "update" => Some("update".into()),
         "go" => Some("GO".into()),
         "review" => Some("review".into()),
-        "chat" | "" => None,
+        // The IDCT flow's jobs: plain work needs no label.
+        "triage" => Some("triage".into()),
+        "chat" | "work" | "" => None,
         other => Some(mask(other)),
     }
 }
@@ -238,6 +280,12 @@ fn is_github(url: &str) -> bool {
     })
 }
 
+/// A row's ref for its second line, unless the title is the ref already (a reporter
+/// that shows no one else's text sends the ref as the title).
+fn other_ref(reference: Option<&str>, title: &str) -> Option<String> {
+    reference.filter(|r| *r != title).map(mask)
+}
+
 fn hint_more(n: usize) -> String {
     if n == 0 {
         String::new()
@@ -246,13 +294,17 @@ fn hint_more(n: usize) -> String {
     }
 }
 
-fn task_item(t: &TaskRow, now: i64, stale_after_secs: i64) -> TaskItem {
+fn task_item(t: &TaskRow, config: &Config, now: i64, stale_after_secs: i64) -> TaskItem {
+    let who = Who::of(t.agent.as_deref(), config);
     let (status, tone) = if t.status == "waiting_feedback" {
         (
             format!("needs you · {}", duration(now - t.updated_at)),
             ATTENTION,
         )
-    } else if t.cron_job_id.is_none() && now - t.updated_at > stale_after_secs {
+    } else if t.cron_job_id.is_none() && t.origin.is_none() && now - t.updated_at > stale_after_secs
+    {
+        // A reporter's `sync` (origin) or the cron ledger (cron_job_id) keeps the
+        // others current.
         (format!("stale? · {}", duration(now - t.updated_at)), DIM)
     } else {
         (
@@ -264,19 +316,22 @@ fn task_item(t: &TaskRow, now: i64, stale_after_secs: i64) -> TaskItem {
         badge: badge(&t.source).into(),
         title: mask(&t.title),
         meta: join([
-            t.reference.as_deref().map(mask),
+            who.part(),
+            other_ref(t.reference.as_deref(), &t.title),
             kind_label(t.kind.as_deref()),
             t.note.as_deref().map(mask),
         ]),
         status,
         tone,
         link: github_link(t),
+        who,
     }
 }
 
 /// Running tasks, then queued ones, at most `max`; returns (rows, hint).
 pub fn task_items(
     snap: &Snapshot,
+    config: &Config,
     now: i64,
     stale_after_secs: i64,
     max: usize,
@@ -284,18 +339,24 @@ pub fn task_items(
     let mut rows: Vec<TaskItem> = snap
         .running
         .iter()
-        .map(|t| task_item(t, now, stale_after_secs))
+        .map(|t| task_item(t, config, now, stale_after_secs))
         .collect();
-    rows.extend(snap.queue.iter().map(|q| TaskItem {
-        badge: if q.reference.is_some() { "GH" } else { "CLI" }.into(),
-        title: mask(&q.title),
-        meta: join([
-            q.reference.as_deref().map(mask),
-            kind_label(q.mode.as_deref()),
-        ]),
-        status: "queued".into(),
-        tone: DIM,
-        link: q.url.clone().filter(|u| is_github(u)),
+    rows.extend(snap.queue.iter().map(|q| {
+        let who = Who::of(q.agent.as_deref(), config);
+        TaskItem {
+            badge: if q.reference.is_some() { "GH" } else { "CLI" }.into(),
+            title: mask(&q.title),
+            meta: join([
+                who.part(),
+                other_ref(q.reference.as_deref(), &q.title),
+                kind_label(q.mode.as_deref()),
+                q.note.as_deref().map(mask),
+            ]),
+            status: "queued".into(),
+            tone: DIM,
+            link: q.url.clone().filter(|u| is_github(u)),
+            who,
+        }
     }));
     if rows.is_empty() {
         return (rows, "Nothing running and nothing queued".into());
@@ -306,14 +367,19 @@ pub fn task_items(
 }
 
 /// "Needs you" rows, at most `max`; returns (rows, hint).
-pub fn need_items(snap: &Snapshot, now: i64, max: usize) -> (Vec<NeedItem>, String) {
+pub fn need_items(
+    snap: &Snapshot,
+    config: &Config,
+    now: i64,
+    max: usize,
+) -> (Vec<NeedItem>, String) {
     let rows: Vec<NeedItem> = snap
         .needs
         .iter()
         .take(max)
         .map(|n| {
             let t = &n.task;
-            let r = t.reference.as_deref().map(mask);
+            let r = other_ref(t.reference.as_deref(), &t.title);
             let finished_ago = duration(now - t.finished_at.unwrap_or(t.updated_at));
             let (label, tone, detail, age) = match n.kind {
                 NeedKind::Feedback => (
@@ -371,13 +437,15 @@ pub fn need_items(snap: &Snapshot, now: i64, max: usize) -> (Vec<NeedItem>, Stri
                     finished_ago,
                 ),
             };
+            let who = Who::of(t.agent.as_deref(), config);
             NeedItem {
                 label: label.into(),
                 title: mask(&t.title),
-                detail,
+                detail: join([who.part(), Some(detail)]),
                 age,
                 tone,
                 link: github_link(t),
+                who,
             }
         })
         .collect();
@@ -406,7 +474,12 @@ pub fn done_rows(needs_shown: usize, needs_hint: bool, configured: usize) -> usi
     (((BUDGET - used) / DONE_ROW).max(1) as usize).min(configured.max(1))
 }
 
-pub fn done_items(snap: &Snapshot, now: i64, max_rows: usize) -> (Vec<DoneItem>, String) {
+pub fn done_items(
+    snap: &Snapshot,
+    config: &Config,
+    now: i64,
+    max_rows: usize,
+) -> (Vec<DoneItem>, String) {
     let rows: Vec<DoneItem> = snap
         .finished
         .iter()
@@ -432,8 +505,8 @@ pub fn done_items(snap: &Snapshot, now: i64, max_rows: usize) -> (Vec<DoneItem>,
             } else {
                 outcome
             };
-            let title = match &t.reference {
-                Some(r) => format!("{}  ·  {}", mask(&t.title), mask(r)),
+            let title = match other_ref(t.reference.as_deref(), &t.title) {
+                Some(r) => format!("{}  ·  {r}", mask(&t.title)),
                 None => mask(&t.title),
             };
             DoneItem {
@@ -443,6 +516,7 @@ pub fn done_items(snap: &Snapshot, now: i64, max_rows: usize) -> (Vec<DoneItem>,
                 age: ago(now - t.finished_at.unwrap_or(now)),
                 tone,
                 link: github_link(t),
+                who: Who::of(t.agent.as_deref(), config),
             }
         })
         .collect();
@@ -669,6 +743,8 @@ mod tests {
             updated_at: 0,
             finished_at: None,
             reconciled: false,
+            agent: None,
+            origin: None,
         }
     }
 
@@ -695,7 +771,7 @@ mod tests {
             running: vec![working, waiting, stale],
             ..Default::default()
         };
-        let (rows, hint) = task_items(&snap, 3600, 1800, TASK_ROWS);
+        let (rows, hint) = task_items(&snap, &Config::default(), 3600, 1800, TASK_ROWS);
         assert_eq!(hint, "");
         assert_eq!(rows[0].status, "working · 1h 0m");
         assert_eq!(rows[0].tone, WORKING);
@@ -708,7 +784,8 @@ mod tests {
 
     #[test]
     fn tasks_overflow_and_empty() {
-        let (rows, hint) = task_items(&Snapshot::default(), 0, 1800, TASK_ROWS);
+        let c = Config::default();
+        let (rows, hint) = task_items(&Snapshot::default(), &c, 0, 1800, TASK_ROWS);
         assert!(rows.is_empty());
         assert_eq!(hint, "Nothing running and nothing queued");
 
@@ -720,14 +797,16 @@ mod tests {
                     mode: Some("new".into()),
                     title: format!("q{i}"),
                     url: None,
+                    agent: None,
+                    note: None,
                 })
                 .collect(),
             ..Default::default()
         };
-        let (rows, hint) = task_items(&snap, 0, 1800, TASK_ROWS);
+        let (rows, hint) = task_items(&snap, &c, 0, 1800, TASK_ROWS);
         assert_eq!(rows.len(), TASK_ROWS);
         assert_eq!(hint, "+2 more");
-        let (all, hint) = task_items(&snap, 0, 1800, usize::MAX);
+        let (all, hint) = task_items(&snap, &c, 0, 1800, usize::MAX);
         assert_eq!(all.len(), 7);
         assert_eq!(hint, "");
         assert_eq!(rows[3].status, "queued");
@@ -767,21 +846,93 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (rows, hint) = need_items(&snap, 7200, NEED_ROWS);
+        let c = Config::default();
+        let (rows, hint) = need_items(&snap, &c, 7200, NEED_ROWS);
         assert_eq!(rows.len(), NEED_ROWS);
         assert_eq!(rows[0].label, "WAITING");
         assert!(rows[0].detail.contains("token=••••"), "{}", rows[0].detail);
         assert_eq!(rows[1].detail, "o/r#2  ·  PR #41 ready for review");
         assert_eq!(hint, "+2 more PRs to review");
-        let (all, hint) = need_items(&snap, 7200, usize::MAX);
+        let (all, hint) = need_items(&snap, &c, 7200, usize::MAX);
         assert_eq!(all.len(), 5);
         assert_eq!(hint, "");
         assert_eq!(
             all[1].link.as_deref(),
             Some("https://github.com/o/r/pull/41")
         );
-        let (_, empty) = need_items(&Snapshot::default(), 0, NEED_ROWS);
+        let (_, empty) = need_items(&Snapshot::default(), &c, 0, NEED_ROWS);
         assert_eq!(empty, "Nothing needs you right now");
+    }
+
+    #[test]
+    fn rows_name_their_agent() {
+        let c = Config::parse(
+            "[agents.susel]\nname = \"Suseł\"\navatar = \"/a/susel.png\"\n[agents.adam]\n",
+        )
+        .unwrap();
+        let mut run = task(1, "github", "working");
+        run.agent = Some("susel".into());
+        run.origin = Some("flow".into());
+        run.reference = Some("o/r#1".into());
+        run.kind = Some("work".into());
+        let mut failed = task(2, "github", "failed");
+        failed.agent = Some("zygfryd".into());
+        failed.reference = Some("o/r#2".into());
+        failed.summary = Some("CI red".into());
+        failed.finished_at = Some(0);
+        let snap = Snapshot {
+            running: vec![run],
+            queue: vec![QueueRow {
+                reference: Some("o/r#3".into()),
+                mode: Some("triage".into()),
+                title: "q".into(),
+                url: None,
+                agent: Some("adam".into()),
+                note: Some("retry at 14:32".into()),
+            }],
+            needs: vec![NeedRow {
+                kind: NeedKind::Failed,
+                task: failed.clone(),
+            }],
+            finished: vec![failed],
+            ..Default::default()
+        };
+        // A run managed by a reporter is never stale, however long it has been quiet.
+        let (rows, _) = task_items(&snap, &c, 7200, 1800, TASK_ROWS);
+        assert_eq!(rows[0].status, "working · 2h 0m");
+        assert_eq!(rows[0].meta, "Suseł  ·  o/r#1");
+        assert_eq!(
+            rows[0].who,
+            Who {
+                agent: "susel".into(),
+                name: "Suseł".into(),
+                avatar: Some("avatar/susel".into())
+            }
+        );
+        assert_eq!(rows[1].meta, "Adam  ·  o/r#3  ·  triage  ·  retry at 14:32");
+        assert_eq!(rows[1].who.avatar, None, "adam has no avatar file");
+        let (needs, _) = need_items(&snap, &c, 0, NEED_ROWS);
+        assert_eq!(needs[0].detail, "Zygfryd  ·  o/r#2  ·  CI red");
+        let (done, _) = done_items(&snap, &c, 0, 8);
+        assert_eq!(done[0].who.name, "Zygfryd");
+        // The web view gets the fields flat on each row.
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(json["agent"], "susel");
+        assert_eq!(json["avatar"], "avatar/susel");
+        let plain = task_item(&task(3, "telegram", "working"), &c, 0, 1800);
+        assert_eq!(plain.who, Who::default());
+        // A title that is the ref isn't repeated in the second line.
+        let mut bare = task(4, "github", "done");
+        bare.title = "o/r#4".into();
+        bare.reference = Some("o/r#4".into());
+        bare.agent = Some("adam".into());
+        bare.finished_at = Some(0);
+        assert_eq!(task_item(&bare, &c, 0, 1800).meta, "Adam");
+        let snap = Snapshot {
+            finished: vec![bare],
+            ..Default::default()
+        };
+        assert_eq!(done_items(&snap, &c, 0, 8).0[0].title, "o/r#4");
     }
 
     #[test]
@@ -808,7 +959,7 @@ mod tests {
             finished: vec![a, b, c],
             ..Default::default()
         };
-        let (rows, _) = done_items(&snap, 120, 8);
+        let (rows, _) = done_items(&snap, &Config::default(), 120, 8);
         assert_eq!(rows[0].outcome, "PR opened");
         assert_eq!(rows[0].title, "task 1  ·  o/r#1");
         assert_eq!(rows[1].outcome, "failed (auto)");

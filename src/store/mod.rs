@@ -1,9 +1,9 @@
-//! The SQLite event store shared by the MCP server, the `call` CLI and the GUI.
+//! The SQLite event store shared by the `call` CLI and the GUI.
 //!
-//! Writers: `hermes-beaver mcp` (long-lived child of Hermes), `hermes-beaver call`
-//! (short-lived, from scripts) and the GUI's reconciliation. WAL mode plus a busy
-//! timeout lets them coexist. The web view only reads ([`Store::open_read_only`]). Migrations are additive only: an older binary may
-//! still be running against a newer schema.
+//! Writers: `hermes-beaver call` (short-lived, from the Hermes gate scripts) and the
+//! GUI's reconciliation. WAL mode plus a busy timeout lets them coexist. The web view
+//! only reads ([`Store::open_read_only`]). Migrations keep every column an older
+//! binary reads, so one still running against a newer schema keeps working.
 
 pub mod views;
 
@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::display;
 
 #[cfg(test)]
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATIONS: &[&str] = &[
     // v1
@@ -61,6 +61,30 @@ const MIGRATIONS: &[&str] = &[
         key    TEXT PRIMARY KEY,
         value  TEXT NOT NULL
     );
+    "#,
+    // v2: who works on a task, and the reporter (`origin`) and its own id for the run
+    // (`job`) for `sync`. Each origin keeps a queue of its own; '' is `queue_set`'s.
+    r#"
+    ALTER TABLE tasks ADD COLUMN agent TEXT;
+    ALTER TABLE tasks ADD COLUMN origin TEXT;
+    ALTER TABLE tasks ADD COLUMN job TEXT;
+    CREATE INDEX tasks_origin_job ON tasks (origin, job);
+    CREATE TABLE queue_items_v2 (
+        origin      TEXT NOT NULL DEFAULT '',
+        position    INTEGER NOT NULL,
+        ref         TEXT,
+        mode        TEXT,
+        title       TEXT NOT NULL,
+        url         TEXT,
+        agent       TEXT,
+        note        TEXT,
+        updated_at  INTEGER NOT NULL,
+        PRIMARY KEY (origin, position)
+    );
+    INSERT INTO queue_items_v2 (origin, position, ref, mode, title, url, updated_at)
+        SELECT '', position, ref, mode, title, url, updated_at FROM queue_items;
+    DROP TABLE queue_items;
+    ALTER TABLE queue_items_v2 RENAME TO queue_items;
     "#,
 ];
 
@@ -227,6 +251,31 @@ mod tests {
         assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
         assert!(s.go_live_at().unwrap() > 0);
         assert_eq!(s.last_event_id().unwrap(), 0);
+    }
+
+    /// A store from the first release: its queue survives the move to per-origin queues.
+    #[test]
+    fn migrates_a_v1_store() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO queue_items (position, ref, mode, title, url, updated_at)
+             VALUES (0, 'o/r#1', 'new', 'One', NULL, 5), (1, NULL, NULL, 'Two', NULL, 5);
+             INSERT INTO tasks (source, title, status, created_at, started_at, updated_at)
+             VALUES ('direct', 'old', 'working', 1, 1, 1);",
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let q = s.queue().unwrap();
+        assert_eq!(
+            q.iter().map(|q| q.title.as_str()).collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
+        assert_eq!(q[0].reference.as_deref(), Some("o/r#1"));
+        let t = &s.running().unwrap()[0];
+        assert_eq!((t.title.as_str(), t.agent.as_deref()), ("old", None));
     }
 
     #[test]

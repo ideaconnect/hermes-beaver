@@ -22,6 +22,10 @@ pub struct TaskRow {
     pub updated_at: i64,
     pub finished_at: Option<i64>,
     pub reconciled: bool,
+    /// Who works on it: an id from `[agents]` in the config (e.g. `susel`).
+    pub agent: Option<String>,
+    /// The reporter that manages it with `sync` (e.g. `flow`); `None` for the other tools.
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +34,10 @@ pub struct QueueRow {
     pub mode: Option<String>,
     pub title: String,
     pub url: Option<String>,
+    /// Who takes it, as for [`TaskRow::agent`].
+    pub agent: Option<String>,
+    /// Why it waits, e.g. "retry at 14:32".
+    pub note: Option<String>,
 }
 
 /// Why a task is in the "Needs you" list. Order = display priority.
@@ -62,7 +70,7 @@ pub struct Snapshot {
 }
 
 const COLS: &str = "id, source, kind, title, ref, url, pr_url, cron_job_id, status, note, summary,
-                    started_at, updated_at, finished_at, reconciled";
+                    started_at, updated_at, finished_at, reconciled, agent, origin";
 
 fn task_row(r: &Row) -> rusqlite::Result<TaskRow> {
     Ok(TaskRow {
@@ -81,6 +89,8 @@ fn task_row(r: &Row) -> rusqlite::Result<TaskRow> {
         updated_at: r.get(12)?,
         finished_at: r.get(13)?,
         reconciled: r.get(14)?,
+        agent: r.get(15)?,
+        origin: r.get(16)?,
     })
 }
 
@@ -101,15 +111,17 @@ impl Store {
     }
 
     pub fn queue(&self) -> Result<Vec<QueueRow>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT ref, mode, title, url FROM queue_items ORDER BY position")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ref, mode, title, url, agent, note FROM queue_items ORDER BY origin, position",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(QueueRow {
                 reference: r.get(0)?,
                 mode: r.get(1)?,
                 title: r.get(2)?,
                 url: r.get(3)?,
+                agent: r.get(4)?,
+                note: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

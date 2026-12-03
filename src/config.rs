@@ -3,6 +3,7 @@
 //! Every key is optional. A missing file means all defaults. Unknown keys are
 //! rejected so that typos don't silently fall back to defaults.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,23 @@ pub struct Config {
     pub display: DisplayConfig,
     pub ui: UiConfig,
     pub web: WebConfig,
+    /// Who works on tasks, keyed by the id reporters send as `agent` (e.g. `susel`).
+    pub agents: BTreeMap<String, AgentConfig>,
 }
+
+/// One agent: the name shown next to its tasks and its avatar.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentConfig {
+    /// Shown next to its tasks. Unset: the id with a capital first letter.
+    pub name: Option<String>,
+    /// A PNG or JPEG, ideally square; transparent corners keep it round on any
+    /// background. A leading `~/` is expanded. Unset or unreadable: its initial in a circle.
+    pub avatar: Option<String>,
+}
+
+/// Largest avatar file the dashboard loads (the web view serves it from memory).
+pub const MAX_AVATAR_BYTES: u64 = 2 * 1024 * 1024;
 
 /// `hermes-beaver web`, the read-only page for other computers.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -54,25 +71,16 @@ pub const MIN_TOKEN_LEN: usize = 16;
 
 /// The monitor's power: whether the dashboard switches it at all, and a daily standby.
 /// Times are "HH:MM"; either may be left out.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DisplayConfig {
-    /// `false`: the dashboard never switches the monitor on or off, neither on the
-    /// schedule nor on a request (`/sleep`, `/awake`, `/vacation`) nor on input. The
-    /// times may stay in the file for when it's turned back on.
+    /// `true`: the dashboard switches the monitor on and off, on the schedule, on a
+    /// request (`display off|on|vacation`) and on input. `false` (the default):
+    /// standby and wake over the compositor left the monitor dark too often, so it
+    /// never does; the times may stay in the file for when it's turned on.
     pub enabled: bool,
     pub off_at: Option<String>,
     pub on_at: Option<String>,
-}
-
-impl Default for DisplayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            off_at: None,
-            on_at: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -249,6 +257,16 @@ impl Config {
             "display.off_at and display.on_at must differ"
         );
         self.web_listen()?;
+        for (id, a) in &self.agents {
+            ensure!(
+                is_agent_id(id),
+                "agents.{id}: ids are 1-32 characters a-z, 0-9, - or _ (what reporters send as `agent`)"
+            );
+            ensure!(
+                a.name.as_deref().is_none_or(|n| !n.trim().is_empty()),
+                "agents.{id}.name must not be empty"
+            );
+        }
         if let Some(tz) = &self.timezone {
             ensure!(
                 !tz.is_empty() && !tz.starts_with('/') && !tz.contains(".."),
@@ -335,6 +353,29 @@ impl Config {
         }
     }
 
+    /// The name shown for an agent id: `[agents.ID] name`, else the id with a capital
+    /// first letter. Empty for no agent.
+    pub fn agent_name(&self, id: &str) -> String {
+        if let Some(n) = self.agents.get(id).and_then(|a| a.name.as_deref()) {
+            return n.trim().to_owned();
+        }
+        let mut c = id.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
+    }
+
+    /// The avatar files of the agents that have one, `~/` expanded.
+    pub fn avatar_paths(&self) -> Vec<(String, PathBuf)> {
+        self.agents
+            .iter()
+            .filter_map(|(id, a)| {
+                let p = a.avatar.as_deref()?.trim();
+                (!p.is_empty()).then(|| (id.clone(), expand_tilde(p, dirs::home_dir())))
+            })
+            .collect()
+    }
+
     /// The Hermes home directory with `~/` expanded.
     #[allow(dead_code)] // used by the Hermes readers (issue #24)
     pub fn hermes_home(&self) -> PathBuf {
@@ -346,6 +387,14 @@ const ZONEINFO: &str = "/usr/share/zoneinfo";
 
 fn default_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("hermes-beaver").join("config.toml"))
+}
+
+/// What `[agents]` is keyed by, and what the store accepts as `agent`.
+pub fn is_agent_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 fn expand_tilde(path: &str, home: Option<PathBuf>) -> PathBuf {
@@ -454,8 +503,14 @@ mod tests {
 
     #[test]
     fn the_monitor_can_be_left_alone() {
-        assert!(Config::default().display.enabled, "switched by default");
-        assert_eq!(Config::default().monitor(), Monitor::default());
+        assert!(!Config::default().display.enabled, "left alone by default");
+        assert_eq!(
+            Config::default().monitor(),
+            Monitor {
+                enabled: false,
+                ..Monitor::default()
+            }
+        );
         let c = Config::parse("[display]\nenabled = false\noff_at = \"23:00\"\non_at = \"09:00\"")
             .unwrap();
         let m = c.monitor();
@@ -472,6 +527,37 @@ mod tests {
                 .enabled
         );
         assert!(Config::parse("[display]\nenabled = \"no\"").is_err());
+    }
+
+    #[test]
+    fn agents_have_names_and_avatars() {
+        let c = Config::parse(
+            r#"
+            [agents.susel]
+            name = "Suseł"
+            avatar = "~/avatars/susel.png"
+
+            [agents.adam]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.agent_name("susel"), "Suseł");
+        assert_eq!(c.agent_name("adam"), "Adam", "the id, capitalised");
+        assert_eq!(c.agent_name("zygfryd"), "Zygfryd", "not configured");
+        assert_eq!(c.agent_name(""), "");
+        let paths = c.avatar_paths();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].0, "susel");
+        assert!(paths[0].1.ends_with("avatars/susel.png"));
+        assert!(!paths[0].1.starts_with("~"));
+        for bad in [
+            "[agents.Susel]",
+            "[agents.\"a b\"]",
+            "[agents.x]\nname = \" \"",
+            "[agents.x]\nicon = \"y\"",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

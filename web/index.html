@@ -63,6 +63,14 @@ header { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; mar
   background: var(--cli); color: #fff; font-size: 11px; font-weight: 800; text-align: center;
 }
 .badge.GH { background: var(--gh); } .badge.TG { background: var(--tg); }
+/* Who works on a row: their avatar, or their initial on a disc. */
+.avatar {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; object-fit: cover;
+  background: var(--track); color: #fff; font-weight: 800; font-size: 18px;
+  display: flex; align-items: center; justify-content: center;
+}
+.done .avatar { width: 26px; height: 26px; font-size: 12px; margin: -2px 7px 0; }
+.need .avatar { width: 34px; height: 34px; font-size: 15px; }
 .status, .outcome, .age { flex: none; padding-top: 2px; font-size: 13px; text-align: right; white-space: nowrap; }
 .status, .outcome { font-weight: 700; }
 .stripe { flex: none; align-self: stretch; width: 5px; border-radius: 3px; background: currentColor; }
@@ -170,6 +178,29 @@ function linked(text, href) {
 
 const tone = (t) => "t" + (t | 0);
 
+// A row's agent as an avatar (or initial), else its source badge. Avatar URLs come
+// from this server (`avatar/ID`); the browser fetches them once and caches them.
+function who(r) {
+  if (!r.agent) return el("span", "badge " + r.badge, r.badge);
+  if (r.avatar) {
+    const img = el("img", "avatar");
+    img.src = r.avatar;
+    img.alt = r.name;
+    img.title = r.name;
+    return img;
+  }
+  const d = el("span", "avatar", (r.name || r.agent).charAt(0).toUpperCase());
+  d.title = r.name;
+  d.style.background = "hsl(" + hue(r.agent) + " 35% 42%)";
+  return d;
+}
+
+function hue(s) {
+  let h = 0;
+  for (const c of s) h = (h * 31 + c.codePointAt(0)) % 360;
+  return h;
+}
+
 // Redraws a section only when its data changed, so a selection survives polls.
 function draw(key, data, fn) {
   const json = JSON.stringify(data);
@@ -191,7 +222,7 @@ function taskRow(t) {
   title.append(linked(t.title, t.link));
   main.append(title);
   if (t.meta) main.append(el("div", "dim small", t.meta));
-  r.append(el("span", "badge " + t.badge, t.badge), main, el("div", "status " + tone(t.tone), t.status));
+  r.append(who(t), main, el("div", "status " + tone(t.tone), t.status));
   return r;
 }
 
@@ -202,7 +233,9 @@ function needRow(n) {
   line.append(el("span", "label " + tone(n.tone), n.label), linked(n.title, n.link));
   main.append(line);
   if (n.detail) main.append(el("div", "dim small", n.detail));
-  r.append(el("span", "stripe " + tone(n.tone)), main, el("div", "age dim", n.age));
+  r.append(el("span", "stripe " + tone(n.tone)));
+  if (n.agent) r.append(who(n));
+  r.append(main, el("div", "age dim", n.age));
   return r;
 }
 
@@ -210,7 +243,7 @@ function doneRow(d) {
   const r = el("div", "row done");
   const main = el("div", "main");
   main.append(linked(d.title, d.link));
-  r.append(el("span", "badge " + d.badge, d.badge), main,
+  r.append(who(d), main,
     el("div", "outcome " + tone(d.tone), d.outcome), el("div", "age dim", d.age));
   return r;
 }

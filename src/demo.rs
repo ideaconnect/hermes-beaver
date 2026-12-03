@@ -197,13 +197,18 @@ fn seed(store: &mut Store, scenario: Scenario) -> Result<()> {
         Scenario::Idle => 3,
         _ => finished.len(),
     };
-    for (source, kind, title, r, outcome, pr, ago) in finished.iter().take(finished_count) {
+    // Made-up agents: the config's `[agents]` may give them names and avatars.
+    const AGENTS: [&str; 3] = ["ada", "otto", "mila"];
+    for (i, (source, kind, title, r, outcome, pr, ago)) in
+        finished.iter().take(finished_count).enumerate()
+    {
         let start = t - ago - 25 * min;
+        let agent = (*source == "github").then_some(AGENTS[i % AGENTS.len()]);
         c(
             store,
             start,
             "task_start",
-            json!({"source": source, "kind": kind, "title": title, "ref": r}),
+            json!({"source": source, "kind": kind, "title": title, "ref": r, "agent": agent}),
         )?;
         let summary = match *outcome {
             "failed" => Some("tests failed twice on CI"),
@@ -233,13 +238,13 @@ fn seed(store: &mut Store, scenario: Scenario) -> Result<()> {
             store,
             t - 12 * min,
             "task_start",
-            json!({"source": "github", "kind": "new", "title": "Fix the flaky checkout test on CI", "ref": "acme/api#139", "url": "https://github.com/acme/api/issues/139", "cron_job_id": "slot-1"}),
+            json!({"source": "github", "kind": "new", "title": "Fix the flaky checkout test on CI", "ref": "acme/api#139", "url": "https://github.com/acme/api/issues/139", "cron_job_id": "slot-1", "agent": "ada"}),
         )?;
         c(
             store,
             t - 41 * min,
             "task_start",
-            json!({"source": "github", "kind": "update", "title": "Address review: onboarding flow copy", "ref": "acme/web#77", "url": "https://github.com/acme/web/issues/77", "cron_job_id": "slot-2"}),
+            json!({"source": "github", "kind": "update", "title": "Address review: onboarding flow copy", "ref": "acme/web#77", "url": "https://github.com/acme/web/issues/77", "cron_job_id": "slot-2", "agent": "otto"}),
         )?;
         c(
             store,
@@ -264,9 +269,9 @@ fn seed(store: &mut Store, scenario: Scenario) -> Result<()> {
             t - 2 * min,
             "queue_set",
             json!({"items": [
-                {"ref": "acme/api#142", "mode": "new", "title": "Rate-limit the public search endpoint", "url": "https://github.com/acme/api/issues/142"},
-                {"ref": "acme/web#88", "mode": "update", "title": "Dark mode toggle: review comments", "url": "https://github.com/acme/web/issues/88"},
-                {"ref": "acme/cli#19", "mode": "new", "title": "Add --json output to the status command", "url": "https://github.com/acme/cli/issues/19"}
+                {"ref": "acme/api#142", "mode": "new", "title": "Rate-limit the public search endpoint", "url": "https://github.com/acme/api/issues/142", "agent": "mila"},
+                {"ref": "acme/web#88", "mode": "update", "title": "Dark mode toggle: review comments", "url": "https://github.com/acme/web/issues/88", "agent": "otto", "note": "retry at 14:32"},
+                {"ref": "acme/cli#19", "mode": "new", "title": "Add --json output to the status command", "url": "https://github.com/acme/cli/issues/19", "agent": "ada"}
             ]}),
         )?;
     }

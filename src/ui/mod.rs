@@ -1,6 +1,7 @@
 //! The Slint app shell and the 10-second refresh loop.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::rc::Rc;
@@ -10,7 +11,7 @@ use anyhow::{Context, Result};
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 
 use crate::brightness::{self, Controller, Levels};
-use crate::config::{Config, Renderer};
+use crate::config::{Config, MAX_AVATAR_BYTES, Renderer};
 use crate::display::{self, Change, Schedule, Screen};
 use crate::feed::{Access, Feed, Mode};
 use crate::store;
@@ -36,6 +37,7 @@ struct App {
     /// Monitor power (live mode only; none when the config leaves the monitor alone).
     screen: Option<Screen>,
     schedule: Schedule,
+    avatars: Avatars,
 }
 
 pub fn run(
@@ -171,6 +173,7 @@ impl App {
         let feed = Feed::new(&config, mode, store_path, Access::ReadWrite)?;
         let mut app = Self {
             schedule: config.schedule(),
+            avatars: Avatars::load(&config),
             config,
             feed,
             last_event_id: None,
@@ -237,28 +240,53 @@ impl App {
             view::loadavg(),
         );
         w.set_banner(d.banner.into());
-        w.set_tasks(model(d.tasks, |t| TaskItem {
-            badge: t.badge.into(),
-            title: t.title.into(),
-            meta: t.meta.into(),
-            status: t.status.into(),
-            tone: t.tone,
+        let av = &self.avatars;
+        w.set_tasks(model(d.tasks, |t| {
+            let (agent, avatar, has_avatar, initial, tint) = av.who(&t.who);
+            TaskItem {
+                badge: t.badge.into(),
+                title: t.title.into(),
+                meta: t.meta.into(),
+                status: t.status.into(),
+                tone: t.tone,
+                agent,
+                avatar,
+                has_avatar,
+                initial,
+                tint,
+            }
         }));
         w.set_tasks_hint(d.tasks_hint.into());
-        w.set_needs(model(d.needs, |n| NeedItem {
-            label: n.label.into(),
-            title: n.title.into(),
-            detail: n.detail.into(),
-            age: n.age.into(),
-            tone: n.tone,
+        w.set_needs(model(d.needs, |n| {
+            let (agent, avatar, has_avatar, initial, tint) = av.who(&n.who);
+            NeedItem {
+                label: n.label.into(),
+                title: n.title.into(),
+                detail: n.detail.into(),
+                age: n.age.into(),
+                tone: n.tone,
+                agent,
+                avatar,
+                has_avatar,
+                initial,
+                tint,
+            }
         }));
         w.set_needs_hint(d.needs_hint.into());
-        w.set_done(model(d.done, |t| DoneItem {
-            badge: t.badge.into(),
-            title: t.title.into(),
-            outcome: t.outcome.into(),
-            age: t.age.into(),
-            tone: t.tone,
+        w.set_done(model(d.done, |t| {
+            let (agent, avatar, has_avatar, initial, tint) = av.who(&t.who);
+            DoneItem {
+                badge: t.badge.into(),
+                title: t.title.into(),
+                outcome: t.outcome.into(),
+                age: t.age.into(),
+                tone: t.tone,
+                agent,
+                avatar,
+                has_avatar,
+                initial,
+                tint,
+            }
         }));
         w.set_done_hint(d.done_hint.into());
         w.set_metrics(model(d.metrics, |m| MetricItem {
@@ -275,6 +303,81 @@ impl App {
         w.set_counter(d.counter.into());
         w.set_counter_label(d.counter_label.into());
     }
+}
+
+/// The agents' avatars, decoded once at startup.
+struct Avatars(HashMap<String, slint::Image>);
+
+impl Avatars {
+    fn load(config: &Config) -> Self {
+        let mut map = HashMap::new();
+        for (id, path) in config.avatar_paths() {
+            let size = std::fs::metadata(&path).map(|m| m.len());
+            match size {
+                Ok(n) if n <= MAX_AVATAR_BYTES => match slint::Image::load_from_path(&path) {
+                    Ok(img) => {
+                        map.insert(id, img);
+                    }
+                    Err(e) => eprintln!(
+                        "hermes-beaver: avatar of {id} ({}) can't be read: {e:?}",
+                        path.display()
+                    ),
+                },
+                Ok(n) => eprintln!(
+                    "hermes-beaver: avatar of {id} ({}) is {n} bytes, over {MAX_AVATAR_BYTES}",
+                    path.display()
+                ),
+                Err(e) => eprintln!("hermes-beaver: avatar of {id} ({}): {e}", path.display()),
+            }
+        }
+        Self(map)
+    }
+
+    /// The Slint fields of a row's agent: id, avatar, whether it has one, initial, tint.
+    fn who(
+        &self,
+        w: &view::Who,
+    ) -> (
+        slint::SharedString,
+        slint::Image,
+        bool,
+        slint::SharedString,
+        slint::Color,
+    ) {
+        let img = self.0.get(&w.agent);
+        (
+            w.agent.as_str().into(),
+            img.cloned().unwrap_or_default(),
+            img.is_some(),
+            initial(&w.name).into(),
+            tint(&w.agent),
+        )
+    }
+}
+
+/// The first letter of a name, in capitals.
+fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
+/// A muted colour per agent for the disc behind its initial, the same on every start.
+fn tint(agent: &str) -> slint::Color {
+    const PALETTE: [(u8, u8, u8); 6] = [
+        (0xb5, 0x76, 0x3a),
+        (0x3b, 0x6e, 0xa8),
+        (0x6a, 0x5f, 0xb0),
+        (0x3e, 0x8a, 0x6e),
+        (0xa8, 0x54, 0x5b),
+        (0x7a, 0x6a, 0x3a),
+    ];
+    let h = agent.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    let (r, g, b) = PALETTE[h as usize % PALETTE.len()];
+    slint::Color::from_rgb_u8(r, g, b)
 }
 
 /// The view's rows as a Slint model.
@@ -375,6 +478,15 @@ mod tests {
         win.draw_if_needed(|r| {
             r.render(buf, W as usize);
         });
+    }
+
+    #[test]
+    fn initials_and_tints() {
+        assert_eq!(initial("Suseł"), "S");
+        assert_eq!(initial("łukasz"), "Ł");
+        assert_eq!(initial(""), "");
+        assert_eq!(tint("susel"), tint("susel"));
+        assert_ne!(tint("susel"), tint("adam"));
     }
 
     #[test]
