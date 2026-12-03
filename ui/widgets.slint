@@ -6,6 +6,13 @@ export struct TaskItem {
     meta: string,
     status: string,
     tone: int,
+    // Who works on it: an agent id ("" for nobody), its avatar (when one loaded),
+    // and its initial for when none did.
+    agent: string,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    tint: color,
 }
 
 export struct NeedItem {
@@ -14,6 +21,13 @@ export struct NeedItem {
     detail: string,
     age: string,
     tone: int,
+    // Who works on it: an agent id ("" for nobody), its avatar (when one loaded),
+    // and its initial for when none did.
+    agent: string,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    tint: color,
 }
 
 export struct DoneItem {
@@ -22,6 +36,13 @@ export struct DoneItem {
     outcome: string,
     age: string,
     tone: int,
+    // Who works on it: an agent id ("" for nobody), its avatar (when one loaded),
+    // and its initial for when none did.
+    agent: string,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    tint: color,
 }
 
 export struct MetricItem {
@@ -93,6 +114,33 @@ export component Badge inherits Rectangle {
         color: white;
         font-size: 17px;
         font-weight: 800;
+    }
+}
+
+// An agent's round avatar, or its initial on a coloured disc when it has none.
+export component Avatar inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <string> initial;
+    in property <color> tint: #4b5263;
+    width: 48px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.has-image ? Theme.track : root.tint;
+    clip: true;
+    if root.has-image: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: cover;
+    }
+    if !root.has-image: Text {
+        text: root.initial;
+        color: white;
+        font-size: root.width * 0.5;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }
 
@@ -169,8 +217,16 @@ export component TaskRow inherits HorizontalLayout {
     spacing: 14px;
     VerticalLayout {
         alignment: start;
-        padding-top: 4px;
-        Badge {
+        width: 58px;
+        padding-top: root.item.agent == "" ? 4px : 2px;
+        if root.item.agent != "": Avatar {
+            width: 52px;
+            source: root.item.avatar;
+            has-image: root.item.has-avatar;
+            initial: root.item.initial;
+            tint: root.item.tint;
+        }
+        if root.item.agent == "": Badge {
             text: root.item.badge;
         }
     }
@@ -211,6 +267,17 @@ export component NeedRow inherits HorizontalLayout {
         width: 8px;
         border-radius: 4px;
         background: Tone.color(root.item.tone);
+    }
+
+    if root.item.agent != "": VerticalLayout {
+        alignment: center;
+        Avatar {
+            width: 46px;
+            source: root.item.avatar;
+            has-image: root.item.has-avatar;
+            initial: root.item.initial;
+            tint: root.item.tint;
+        }
     }
 
     VerticalLayout {
@@ -256,8 +323,19 @@ export component NeedRow inherits HorizontalLayout {
 export component DoneRow inherits HorizontalLayout {
     in property <DoneItem> item;
     spacing: 14px;
-    Badge {
-        text: root.item.badge;
+    HorizontalLayout {
+        width: 58px;
+        alignment: center;
+        if root.item.agent != "": Avatar {
+            width: 32px;
+            source: root.item.avatar;
+            has-image: root.item.has-avatar;
+            initial: root.item.initial;
+            tint: root.item.tint;
+        }
+        if root.item.agent == "": Badge {
+            text: root.item.badge;
+        }
     }
 
     Text {

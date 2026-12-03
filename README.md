@@ -2,7 +2,7 @@
 
 A lightweight, full-screen dashboard that runs next to [Hermes Agent](https://github.com/NousResearch/hermes-agent) and shows what it is doing:
 
-- current tasks and the queue (GitHub, Telegram, direct);
+- current tasks and the queue (GitHub, Telegram, direct), each with the avatar of the agent working on it;
 - what needs your feedback, and recently finished work;
 - CPU, memory, disk and GPU load, with 30-minute sparklines;
 - an ASCII animal, a beaver or a ground squirrel, whose mood follows the agent (working, napping, needs you, broken);
@@ -11,9 +11,11 @@ A lightweight, full-screen dashboard that runs next to [Hermes Agent](https://gi
 - a read-only web page with the same dashboard, for the other computers and phones on your LAN;
 - a desktop app ([Tauri](https://tauri.app), on the system's web view) that opens that page in a window of its own or full screen, with a token.
 
-It dims the monitor backlight over DDC/CI (`ddcutil`, which talks to the monitor over the cable, whatever the display server) when nothing is happening, and brightens it for a minute when something changes. The monitor goes into standby on a daily schedule (e.g. 23:00 to 09:00) and whenever you tell Hermes you're going to sleep or out (`/sleep`, `/awake`). Vacation mode (`/vacation`) keeps it off until you turn it back on. A key press or mouse move on the dashboard machine also wakes it, until ten minutes pass without input. The dashboard checks that the monitor follows: once a minute it reads the outputs' power back from sway and switches again if it doesn't match, so a switch that didn't take hold is caught within a minute. Asking again (`/awake` while the screen should already be on) applies the state again at once. With `[display] enabled = false` it leaves the monitor alone: no schedule, no `/sleep`, `/awake` or `/vacation`, no wake on input.
+Hermes's cron gate scripts report what they hand to the agents and how it ended, with `hermes-beaver call sync` (see [REPORTING.md](REPORTING.md)). The model never reports anything: there is no MCP server and nothing about the dashboard in any prompt, so it costs no tokens.
 
-Written in Rust with [Slint](https://slint.dev): one binary of about 17 MB that idles at about 0% CPU and about 40 MB RSS (16 MB of it are the two frame buffers it shares with the compositor). It's a Wayland client. On the host it runs in a kiosk session: [sway](https://swaywm.org) with no bar, no menus and no Xwayland, rendering on the GPU. Hermes reports its work over MCP (see [MCP.md](MCP.md)). [PLAN.md](PLAN.md) has the design; the [project board](https://github.com/orgs/ideaconnect/projects/7) tracks progress.
+By default it leaves the monitor alone. Optionally it dims the backlight over DDC/CI (`[brightness]`) and puts the monitor into standby on a schedule (`[display] enabled = true`, see [Monitor](#monitor)).
+
+Written in Rust with [Slint](https://slint.dev): one binary of about 17 MB that idles at about 0% CPU and about 40 MB RSS (16 MB of it are the two frame buffers it shares with the compositor). It's a Wayland client. On the host it runs in a kiosk session: [sway](https://swaywm.org) with no bar, no menus and no Xwayland, rendering on the GPU. The layout is drawn for a 1920x1080 logical screen: on a 1440p output give sway `scale 1.333333`, on 4K `scale 2`, and it stays the same, only sharper. [PLAN.md](PLAN.md) has the design; the [project board](https://github.com/orgs/ideaconnect/projects/7) tracks progress.
 
 ## Commands
 
@@ -21,8 +23,7 @@ Written in Rust with [Slint](https://slint.dev): one binary of about 17 MB that 
 hermes-beaver                  # the dashboard (full-screen)
 hermes-beaver demo             # made-up data, cycling through scenarios
 hermes-beaver demo --scenario busy|idle|overflow|broken|empty
-hermes-beaver mcp              # MCP server on stdio (Hermes starts this)
-hermes-beaver call <tool> ['<json>']  # one tool call, for scripts (JSON defaults to {})
+hermes-beaver call <tool> ['<json>' | -]  # one tool call, for scripts (JSON defaults to {}; - reads stdin)
 hermes-beaver display off|on|vacation   # switch the monitor, print one line
 hermes-beaver web              # the dashboard as a read-only web page ([web] listen)
 hermes-beaver web --demo [--scenario busy|…]   # the same on made-up data
@@ -48,19 +49,20 @@ Deployment targets and per-host config live in `secrets/`, which is gitignored:
 ```sh
 cp -r secrets.example secrets
 $EDITOR secrets/deploy.env secrets/config.toml secrets/sway.conf
+mkdir -p secrets/avatars && cp ~/somewhere/susel.png secrets/avatars/   # optional, see [agents]
 make deploy
 ```
 
 `make deploy` builds a release locally, copies it to the host, and runs [`deploy/install.sh`](deploy/install.sh) there as root. The script:
 - installs `sway` and `ddcutil` (brightness), without recommended packages, so no Xwayland. Standby goes through sway's IPC socket;
-- installs the binary, its systemd user unit, and the sway config [`deploy/sway.conf`](deploy/sway.conf) plus the host's `secrets/sway.conf` (outputs and modes);
+- installs the binary, its systemd user unit, and the sway config [`deploy/sway.conf`](deploy/sway.conf) plus the host's `secrets/sway.conf` (outputs and modes), and the avatars from `secrets/avatars/` into `~/.config/hermes-beaver/avatars/`;
 - replaces the display manager with the kiosk session: [`hermes-beaver-kiosk.service`](deploy/hermes-beaver-kiosk.service) runs sway on tty7 as the desktop user. LightDM is disabled and masked, so no X server starts. Sway starts the dashboard;
 - installs and enables the web view's user unit, [`hermes-beaver-web.service`](deploy/hermes-beaver-web.service), and restarts it. Lingering starts it at boot, without sway. When the config names a `[web] token_file` that doesn't exist yet, it generates one: 64 hex characters, readable by root and the desktop user only;
 - restarts sway only when its config changed, otherwise just the dashboard.
 
-Run it again at any time; it's idempotent. To go back to X: `systemctl disable --now hermes-beaver-kiosk && systemctl unmask lightdm && systemctl enable --now lightdm`, after reinstalling LightDM and a desktop if you removed them, and deploy a build with Slint's `backend-winit-x11`. When a release adds MCP tools, send `/reload-mcp` to Hermes afterwards so the model sees them.
+Run it again at any time; it's idempotent. To go back to X: `systemctl disable --now hermes-beaver-kiosk && systemctl unmask lightdm && systemctl enable --now lightdm`, after reinstalling LightDM and a desktop if you removed them, and deploy a build with Slint's `backend-winit-x11`.
 
-To connect Hermes, give [BOBER.md](BOBER.md) to the agent: it lists the changes to make on the Hermes side.
+To connect Hermes, see [REPORTING.md](REPORTING.md): its gate scripts call `hermes-beaver call sync`; nothing is registered in Hermes itself.
 
 ## Configuration
 
@@ -89,7 +91,7 @@ exit_level = 80
 disk = "auto"                # block device behind /
 
 [display]
-enabled = true               # false: never switch the monitor on or off (see Monitor below)
+enabled = false              # true: switch the monitor on and off (see Monitor below)
 off_at = "23:00"             # daily standby; both default to none (no schedule)
 on_at = "09:00"              # leave it out to stay off until turned on
 
@@ -101,18 +103,27 @@ animal_name = "Beaver"       # its panel's title (shown in capitals); default: t
 [web]
 listen = "127.0.0.1:8788"    # `hermes-beaver web`; set the LAN address to open it from other computers
 token_file = "/etc/secrets/hermes-beaver-web.token"   # require this token; default: none
+
+[agents.susel]               # one table per agent id that reporters send as `agent`
+name = "Suseł"               # shown in its rows; default: the id, capitalised
+avatar = "~/.config/hermes-beaver/avatars/susel.png"   # PNG/JPEG/WebP up to 2 MB; default: its initial
 ```
+
+### Agents
+
+Rows with an `agent` show that agent's avatar in place of the source badge, round, at about 50 px (32 px under "Recently finished"), and its name in the row. Without an avatar, or when the file can't be read, they show the initial on a coloured disc. Avatars are read when the dashboard and the web view start: after changing one, `systemctl --user restart hermes-beaver hermes-beaver-web`. Small square images with transparent corners look best.
 
 ### Monitor
 
-`[display] enabled = false` stops the dashboard from switching the monitor, for when it's used for something else or not at all (the web view and the desktop app don't need it):
-- no standby on the schedule, and no waking at `on_at` (the times can stay in the file);
-- `display_off`, `display_on` and `display_vacation` change and store nothing and fail with a message saying why (`call` and `display` exit with 2), so `/sleep`, `/awake` and `/vacation` answer with that message;
-- a key press or mouse move doesn't wake it, and the web view doesn't show the screen's state.
+By default the dashboard never switches the monitor on or off: putting the monitor into standby and waking it again over the compositor proved unreliable (after a night's standby it could stay dark, with no signal). `[display] enabled = true` turns it on:
+- the monitor goes into standby on the daily schedule (`off_at`, `on_at`) and on request: `hermes-beaver display off|on|vacation` (or `call display_off` with an `until`). Vacation keeps it off until `display on`;
+- a key press or mouse move on the dashboard machine wakes it, until ten minutes pass without input;
+- once a minute the dashboard reads the outputs' power back from sway and switches again when it doesn't match;
+- the web view shows the screen's state.
+
+Left alone (the default), `display_off`, `display_on` and `display_vacation` change and store nothing and fail with a message saying why (`call` and `display` exit with 2), and the times may stay in the file. When you turn switching on, the later of the schedule's last switch and the last request made before decides at once, so between `off_at` and `on_at` the monitor goes straight into standby. `call` reads the config on every run; the dashboard and the web view when they start (`systemctl --user restart hermes-beaver hermes-beaver-web`).
 
 Brightness is separate: `[brightness] method = "off"` stops the DDC/CI dimming as well.
-
-The key is new in this release, and older binaries refuse unknown keys, so install the binary before (or with) the config: `make deploy` does both. To switch the monitor again, remove the line (or set `enabled = true`) and deploy, or edit `~/.config/hermes-beaver/config.toml` on the host and `systemctl --user restart hermes-beaver hermes-beaver-web`. The usual rules apply at once: the later of the schedule's last switch and the last request made before you turned switching off decides, so between `off_at` and `on_at` the monitor goes straight into standby, and a vacation from before holds until `/awake`. `call` reads the config on every run; the MCP server reads it when it starts (`pkill -f 'hermes-beaver mcp'`, and Hermes starts a new one on the next call).
 
 ## Web view
 
@@ -126,7 +137,7 @@ The page shows what the kiosk shows, plus:
 - **Links** to GitHub on a task's issue or PR (only `https://github.com/` links; titles stay masked).
 - The host's time, and how old the data is: amber after 30 s without an update, "*name* not responding" after 2 minutes. The browser tab's title counts what needs you, `(2) Beaver · hermes`, and gets a `⚠` while the health banner is up.
 
-The page polls `/state.json` every 5 s. That JSON is the page's own feed, not an API: its shape changes with the page. Scripts use MCP or `call`. After a deploy, open pages reload themselves.
+The page polls `/state.json` every 5 s. That JSON is the page's own feed, not an API: its shape changes with the page. Scripts use `call`. After a deploy, open pages reload themselves. The agents' avatars come from `/avatar/ID`, behind the token like everything else.
 
 It answers only to an IP address or a LAN name (a single label such as `hermes`, or `*.local`, `*.lan`, `*.home`, `*.home.arpa`, `*.internal`). A request under any other host name, which is what DNS rebinding from a web page looks like, gets 403. To put it behind a reverse proxy under a public name later, have the proxy send the upstream's address as `Host`, and add a login there.
 

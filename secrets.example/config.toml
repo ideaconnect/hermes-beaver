@@ -7,10 +7,14 @@ timezone = "Europe/Warsaw"   # IANA zone for the clock and the schedule; unset =
 home = "/home/<user>/.hermes"
 agent_jobs = ["<cron job id>", "<cron job id>"]   # jobs whose failures raise the health banner
 
-[display]
-off_at = "23:00"   # daily monitor standby; leave both out for no schedule
-on_at = "09:00"
-# enabled = false  # never switch the monitor: no schedule, /sleep, /awake, /vacation or wake on input
+[brightness]
+method = "off"     # leave the backlight alone; "ddc" dims it over DDC/CI when nothing happens
+
+# The monitor is left alone unless this says otherwise (README, Monitor).
+# [display]
+# enabled = true
+# off_at = "23:00"   # daily monitor standby; leave both out for no schedule
+# on_at = "09:00"
 
 [ui]
 animal = "beaver"        # the ASCII animal: beaver | squirrel
@@ -22,3 +26,9 @@ listen = "<LAN address>:8788"   # `hermes-beaver web`; default 127.0.0.1:8788 (t
 # shows a sign-in prompt (any user name, the token as password). `make deploy` generates
 # the file when it's missing. Leave it out for no token.
 token_file = "/etc/secrets/hermes-beaver-web.token"
+
+# The agents that reporters name (`agent` in REPORTING.md). Put the images in
+# secrets/avatars/: `make deploy` installs them in ~/.config/hermes-beaver/avatars/.
+[agents.ada]
+name = "Ada"
+avatar = "~/.config/hermes-beaver/avatars/ada.png"

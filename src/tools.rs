@@ -1,4 +1,5 @@
-//! The tools, shared by the MCP server and `hermes-beaver call`.
+//! The tools behind `hermes-beaver call`. Scripts report here, never the model: the
+//! Hermes gate scripts send their whole picture with `sync` (see REPORTING.md).
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
@@ -9,6 +10,8 @@ use crate::store::{Store, now, read_display, write_display};
 
 const MAX_TITLE: usize = 300;
 const MAX_NOTE: usize = 500;
+/// Most entries in each list of one `sync`.
+const MAX_SYNC_ITEMS: usize = 500;
 
 #[derive(Debug)]
 pub enum ToolError {
@@ -38,147 +41,6 @@ impl From<rusqlite::Error> for ToolError {
 
 fn invalid<T>(msg: impl Into<String>) -> Result<T, ToolError> {
     Err(ToolError::Invalid(msg.into()))
-}
-
-pub struct ToolDef {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub input_schema: Value,
-}
-
-pub fn definitions() -> Vec<ToolDef> {
-    let id_or_ref = json!({
-        "id": {"type": "integer", "description": "Task id returned by task_start."},
-        "ref": {"type": "string", "description": "GitHub ref like owner/repo#123; resolves to the most recent unfinished task with that ref."}
-    });
-    let mut update_props = id_or_ref.as_object().unwrap().clone();
-    update_props.insert(
-        "status".into(),
-        json!({"type": "string", "enum": ["working", "waiting_feedback"]}),
-    );
-    update_props.insert("note".into(), json!({"type": "string", "description": "Short status note; for waiting_feedback, the question for the owner."}));
-    let mut finish_props = id_or_ref.as_object().unwrap().clone();
-    finish_props.insert(
-        "outcome".into(),
-        json!({"type": "string", "enum": ["done", "failed", "skipped"]}),
-    );
-    finish_props.insert("summary".into(), json!({"type": "string", "description": "One-line result, e.g. 'PR opened' or why it failed."}));
-    finish_props.insert("pr_url".into(), json!({"type": "string", "description": "URL of the pull request, if one was opened or updated."}));
-
-    vec![
-        ToolDef {
-            name: "task_start",
-            description: concat!(
-                "Report that you started a piece of real work for the owner, so it appears on the dashboard. ",
-                "Call it once when a request needs actual work (tool use), not for plain chat replies. ",
-                "Returns the task id to use with task_update and task_finish. ",
-                "For GitHub work pass ref (owner/repo#N); calling again for a ref with an unfinished task returns that task. ",
-                "Never put secrets (tokens, keys, private URLs) in titles, notes or summaries: they are shown on a wall display."
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "source": {"type": "string", "enum": ["github", "telegram", "direct"], "description": "Where the request came from."},
-                    "title": {"type": "string", "description": "Short description of the task (one line)."},
-                    "kind": {"type": "string", "description": "Optional: new, update, go, review or chat."},
-                    "ref": {"type": "string", "description": "GitHub ref like owner/repo#123."},
-                    "url": {"type": "string", "description": "Issue or PR URL."},
-                    "cron_job_id": {"type": "string", "description": "Hermes cron job id running this task (scripts only)."}
-                },
-                "required": ["source", "title"]
-            }),
-        },
-        ToolDef {
-            name: "task_update",
-            description: concat!(
-                "Update a running task. Use status waiting_feedback with a note containing your question ",
-                "when you are blocked waiting for the owner; set it back to working when you continue. ",
-                "Identify the task by id or by ref. ",
-                "Never put secrets (tokens, keys, private URLs) in titles, notes or summaries: they are shown on a wall display."
-            ),
-            input_schema: json!({"type": "object", "properties": update_props, "required": ["status"]}),
-        },
-        ToolDef {
-            name: "task_finish",
-            description: concat!(
-                "Report that a task ended: done, failed or skipped (needs a decision from the owner). ",
-                "Identify the task by id or by ref. Pass pr_url when a pull request was opened or updated. ",
-                "Never put secrets (tokens, keys, private URLs) in titles, notes or summaries: they are shown on a wall display."
-            ),
-            input_schema: json!({"type": "object", "properties": finish_props, "required": ["outcome"]}),
-        },
-        ToolDef {
-            name: "queue_set",
-            description: concat!(
-                "Replace the list of queued (not yet started) tasks with this full snapshot. ",
-                "Meant for scheduler scripts; send the whole queue every time, an empty list clears it."
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "ref": {"type": "string"},
-                                "mode": {"type": "string"},
-                                "title": {"type": "string"},
-                                "url": {"type": "string"}
-                            },
-                            "required": ["title"]
-                        }
-                    }
-                },
-                "required": ["items"]
-            }),
-        },
-        ToolDef {
-            name: "task_closed",
-            description: concat!(
-                "Report that a GitHub issue or pull request was closed or merged, ",
-                "so it leaves the review and attention lists."
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {"ref": {"type": "string", "description": "owner/repo#N"}},
-                "required": ["ref"]
-            }),
-        },
-        ToolDef {
-            name: "display_off",
-            description: concat!(
-                "Turn the dashboard's monitor off (standby) because the owner is going to sleep or leaving the room. ",
-                "It stays off until display_on, the optional `until` time, or the next scheduled switch on ",
-                "(the dashboard may have a daily schedule, e.g. off at 23:00 and on at 09:00). New tasks don't wake it. ",
-                "The result's `until` says when it comes back on by itself (null: not until display_on). ",
-                "In vacation mode it changes nothing. Takes effect within 10 seconds."
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "until": {"type": "string", "description": "Optional: when to turn the monitor back on by itself, as RFC 3339 (e.g. 2026-11-04T07:00:00+01:00). Without an offset it is the dashboard host's local time."}
-                }
-            }),
-        },
-        ToolDef {
-            name: "display_on",
-            description: concat!(
-                "Turn the dashboard's monitor on because the owner is awake or back. Also ends vacation mode. ",
-                "It stays on until display_off or the next scheduled switch off; the result's `until` says when. ",
-                "Takes effect within 10 seconds."
-            ),
-            input_schema: json!({"type": "object", "properties": {}}),
-        },
-        ToolDef {
-            name: "display_vacation",
-            description: concat!(
-                "Vacation mode: turn the dashboard's monitor off until display_on is called, ignoring the daily schedule. ",
-                "Use it when the owner is away for days (vacation, a trip). Takes effect within 10 seconds."
-            ),
-            input_schema: json!({"type": "object", "properties": {}}),
-        },
-    ]
 }
 
 /// Runs one tool. `args` must be a JSON object. `monitor` is `[display]` from the
@@ -226,6 +88,7 @@ pub fn call_with(
         "task_finish" => task_finish(&tx, parse(args)?, ts),
         "queue_set" => queue_set(&tx, parse(args)?, ts),
         "task_closed" => task_closed(&tx, parse(args)?, ts),
+        "sync" => sync(&tx, parse(args)?, ts),
         "display_off" => display_off(&tx, schedule, parse(args)?, ts),
         "display_on" => set_display(&tx, schedule, Mode::On, None, ts),
         "display_vacation" => set_display(&tx, schedule, Mode::Vacation, None, ts),
@@ -274,6 +137,7 @@ struct StartArgs {
     reference: Option<String>,
     url: Option<String>,
     cron_job_id: Option<String>,
+    agent: Option<String>,
 }
 
 fn task_start(tx: &Transaction, a: StartArgs, ts: i64) -> Result<Value, ToolError> {
@@ -284,6 +148,7 @@ fn task_start(tx: &Transaction, a: StartArgs, ts: i64) -> Result<Value, ToolErro
     let Some(title) = clean(Some(a.title), MAX_TITLE) else {
         return invalid("title must not be empty");
     };
+    let agent = agent_id(a.agent)?;
     let reference = clean(a.reference, 200);
     if let Some(r) = &reference {
         let existing: Option<i64> = tx
@@ -299,9 +164,9 @@ fn task_start(tx: &Transaction, a: StartArgs, ts: i64) -> Result<Value, ToolErro
         }
     }
     tx.execute(
-        "INSERT INTO tasks (source, kind, title, ref, url, cron_job_id, status,
+        "INSERT INTO tasks (source, kind, title, ref, url, cron_job_id, agent, status,
                             created_at, started_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'working', ?7, ?7, ?7)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'working', ?8, ?8, ?8)",
         params![
             source,
             clean(a.kind, 20).map(|k| k.to_lowercase()),
@@ -309,6 +174,7 @@ fn task_start(tx: &Transaction, a: StartArgs, ts: i64) -> Result<Value, ToolErro
             reference,
             clean(a.url, 500),
             clean(a.cron_job_id, 64),
+            agent,
             ts
         ],
     )?;
@@ -441,13 +307,17 @@ pub(crate) fn finish(
     )
 }
 
-#[derive(Deserialize, PartialEq, Debug)]
+#[derive(Deserialize, PartialEq, Debug, Clone)]
 struct QueueItem {
     #[serde(rename = "ref")]
     reference: Option<String>,
     mode: Option<String>,
     title: String,
     url: Option<String>,
+    agent: Option<String>,
+    note: Option<String>,
+    /// `sync` only: the reporter's id of a run that went back into the queue (not stored).
+    job: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -456,44 +326,391 @@ struct QueueArgs {
 }
 
 fn queue_set(tx: &Transaction, a: QueueArgs, ts: i64) -> Result<Value, ToolError> {
-    let mut items = Vec::with_capacity(a.items.len());
-    for (i, it) in a.items.into_iter().enumerate() {
+    let items = clean_queue(a.items, "items")?;
+    let changed = replace_queue(tx, "", &items, ts)?;
+    Ok(json!({"changed": changed, "count": items.len()}))
+}
+
+fn clean_queue(raw: Vec<QueueItem>, what: &str) -> Result<Vec<QueueItem>, ToolError> {
+    let mut items = Vec::with_capacity(raw.len());
+    for (i, it) in raw.into_iter().enumerate() {
         let Some(title) = clean(Some(it.title), MAX_TITLE) else {
-            return invalid(format!("items[{i}].title must not be empty"));
+            return invalid(format!("{what}[{i}].title must not be empty"));
         };
         items.push(QueueItem {
             reference: clean(it.reference, 200),
             mode: clean(it.mode, 20).map(|m| m.to_lowercase()),
             title,
             url: clean(it.url, 500),
+            agent: agent_id(it.agent)?,
+            note: clean(it.note, MAX_NOTE),
+            job: clean(it.job, 64),
         });
     }
+    Ok(items)
+}
+
+/// Replaces one origin's queue; returns whether it changed (an event only then).
+fn replace_queue(
+    tx: &Transaction,
+    origin: &str,
+    items: &[QueueItem],
+    ts: i64,
+) -> Result<bool, ToolError> {
     let current: Vec<QueueItem> = {
-        let mut stmt =
-            tx.prepare("SELECT ref, mode, title, url FROM queue_items ORDER BY position")?;
-        stmt.query_map([], |r| {
+        let mut stmt = tx.prepare(
+            "SELECT ref, mode, title, url, agent, note FROM queue_items
+             WHERE origin = ?1 ORDER BY position",
+        )?;
+        stmt.query_map([origin], |r| {
             Ok(QueueItem {
                 reference: r.get(0)?,
                 mode: r.get(1)?,
                 title: r.get(2)?,
                 url: r.get(3)?,
+                agent: r.get(4)?,
+                note: r.get(5)?,
+                job: None,
             })
         })?
         .collect::<Result<_, _>>()?
     };
-    if current == items {
-        return Ok(json!({"changed": false, "count": items.len()}));
+    let same = current.len() == items.len()
+        && current.iter().zip(items).all(|(a, b)| {
+            QueueItem {
+                job: None,
+                ..b.clone()
+            } == *a
+        });
+    if same {
+        return Ok(false);
     }
-    tx.execute("DELETE FROM queue_items", [])?;
+    tx.execute("DELETE FROM queue_items WHERE origin = ?1", [origin])?;
     for (pos, it) in items.iter().enumerate() {
         tx.execute(
-            "INSERT INTO queue_items (position, ref, mode, title, url, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![pos as i64, it.reference, it.mode, it.title, it.url, ts],
+            "INSERT INTO queue_items (origin, position, ref, mode, title, url, agent, note, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![origin, pos as i64, it.reference, it.mode, it.title, it.url, it.agent, it.note, ts],
         )?;
     }
-    event(tx, ts, "queue_changed", None, json!({"count": items.len()}))?;
-    Ok(json!({"changed": true, "count": items.len()}))
+    event(
+        tx,
+        ts,
+        "queue_changed",
+        None,
+        json!({"origin": origin, "count": items.len()}),
+    )?;
+    Ok(true)
+}
+
+/// An agent id: what `[agents]` in the config is keyed by. Lower case, so `Susel` and
+/// `susel` are one agent.
+fn agent_id(raw: Option<String>) -> Result<Option<String>, ToolError> {
+    let Some(a) = raw
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+    else {
+        return Ok(None);
+    };
+    if !crate::config::is_agent_id(&a) {
+        return invalid(format!(
+            "agent must be 1-32 characters a-z, 0-9, - or _, got {a:?}"
+        ));
+    }
+    Ok(Some(a))
+}
+
+/// A run the reporter has going right now.
+#[derive(Deserialize)]
+struct SyncRun {
+    job: String,
+    title: String,
+    source: Option<String>,
+    agent: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    url: Option<String>,
+    kind: Option<String>,
+    note: Option<String>,
+    started_at: Option<i64>,
+}
+
+/// A run that ended, with its outcome.
+#[derive(Deserialize)]
+struct SyncDone {
+    job: String,
+    outcome: String,
+    summary: Option<String>,
+    finished_at: Option<i64>,
+    /// The rest describes a run the dashboard never saw running (it was off, say).
+    title: Option<String>,
+    source: Option<String>,
+    agent: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    url: Option<String>,
+    kind: Option<String>,
+    started_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SyncArgs {
+    origin: String,
+    #[serde(default)]
+    running: Vec<SyncRun>,
+    #[serde(default)]
+    queue: Vec<QueueItem>,
+    #[serde(default)]
+    finished: Vec<SyncDone>,
+    /// Refs the reporter still works on or waits for. When given, its other refs leave
+    /// "Needs you" (as `task_closed` does).
+    open: Option<Vec<String>>,
+}
+
+fn source_of(s: Option<String>) -> Result<String, ToolError> {
+    let s = s
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| "github".into());
+    if !matches!(s.as_str(), "github" | "telegram" | "direct") {
+        return invalid("source must be one of: github, telegram, direct");
+    }
+    Ok(s)
+}
+
+fn outcome_of(o: &str) -> Result<&'static str, ToolError> {
+    match o.trim() {
+        "done" => Ok("done"),
+        "failed" => Ok("failed"),
+        "skipped" => Ok("skipped"),
+        _ => invalid("outcome must be done, failed or skipped"),
+    }
+}
+
+/// Makes the dashboard show what one reporter (a gate script) has: its running runs,
+/// its queue and how its runs ended. Its tasks are matched by `job`; whatever it no
+/// longer lists as running is finished. Repeating a snapshot changes nothing, so the
+/// reporter can send it whenever it likes, and one that was lost is made up for by
+/// the next.
+fn sync(tx: &Transaction, a: SyncArgs, ts: i64) -> Result<Value, ToolError> {
+    let origin = a.origin.trim().to_lowercase();
+    if !crate::config::is_agent_id(&origin) {
+        return invalid("origin must be 1-32 characters a-z, 0-9, - or _");
+    }
+    for (name, n) in [
+        ("running", a.running.len()),
+        ("queue", a.queue.len()),
+        ("finished", a.finished.len()),
+        ("open", a.open.as_ref().map_or(0, Vec::len)),
+    ] {
+        if n > MAX_SYNC_ITEMS {
+            return invalid(format!("{name} has {n} entries, at most {MAX_SYNC_ITEMS}"));
+        }
+    }
+    let job_of = |j: &str, what: &str| match clean(Some(j.to_owned()), 64) {
+        Some(j) => Ok(j),
+        None => invalid(format!("{what}: job must not be empty")),
+    };
+
+    let mut running = std::collections::BTreeMap::new();
+    for (i, r) in a.running.into_iter().enumerate() {
+        let job = job_of(&r.job, &format!("running[{i}]"))?;
+        let Some(title) = clean(Some(r.title), MAX_TITLE) else {
+            return invalid(format!("running[{i}].title must not be empty"));
+        };
+        let row = (
+            source_of(r.source)?,
+            title,
+            agent_id(r.agent)?,
+            clean(r.reference, 200),
+            clean(r.url, 500),
+            clean(r.kind, 20).map(|k| k.to_lowercase()),
+            clean(r.note, MAX_NOTE),
+            r.started_at.filter(|t| *t > 0 && *t <= ts).unwrap_or(ts),
+        );
+        if running.insert(job.clone(), row).is_some() {
+            return invalid(format!("running lists job {job} twice"));
+        }
+    }
+    let mut finished = std::collections::BTreeMap::new();
+    for (i, d) in a.finished.into_iter().enumerate() {
+        let job = job_of(&d.job, &format!("finished[{i}]"))?;
+        finished.insert(job, d);
+    }
+    let queue = clean_queue(a.queue, "queue")?;
+    let requeued: std::collections::BTreeMap<String, Option<String>> = queue
+        .iter()
+        .filter_map(|q| q.job.clone().map(|j| (j, q.note.clone())))
+        .collect();
+
+    // The open tasks of this origin: update the ones still running, finish the rest.
+    let open: Vec<(i64, String, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, job, started_at FROM tasks
+             WHERE origin = ?1 AND status IN ('working', 'waiting_feedback') ORDER BY id",
+        )?;
+        stmt.query_map([&origin], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get(2)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    let (mut started, mut updated, mut ended, mut imported) = (0, 0, 0, 0);
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, job, task_started) in open {
+        if let Some((_, title, agent, reference, url, kind, note, _)) = running.get(&job)
+            && seen.insert(job.clone())
+        {
+            let n = tx.execute(
+                "UPDATE tasks SET title = ?1, agent = ?2, ref = ?3, url = ?4, kind = ?5, note = ?6,
+                                  updated_at = ?7
+                 WHERE id = ?8 AND NOT (title IS ?1 AND agent IS ?2 AND ref IS ?3 AND url IS ?4
+                                        AND kind IS ?5 AND note IS ?6)",
+                params![title, agent, reference, url, kind, note, ts, id],
+            )?;
+            if n > 0 {
+                event(tx, ts, "task_updated", Some(id), json!({"origin": origin}))?;
+                updated += 1;
+            }
+            continue;
+        }
+        let (outcome, summary, at) = match finished.get(&job) {
+            Some(d) => (
+                outcome_of(&d.outcome)?,
+                clean(d.summary.clone(), MAX_NOTE),
+                d.finished_at.unwrap_or(ts),
+            ),
+            None => (
+                "failed",
+                Some(match requeued.get(&job) {
+                    Some(Some(note)) => format!("ended without a result; {note}"),
+                    Some(None) => "ended without a result; queued again".to_owned(),
+                    None => "ended without a result".to_owned(),
+                }),
+                ts,
+            ),
+        };
+        // Never before the task started or after now, whatever the reporter's clock says.
+        let at = at.clamp(task_started.min(ts), ts);
+        finish(tx, id, outcome, summary, None, false, at)?;
+        ended += 1;
+    }
+    for (job, (source, title, agent, reference, url, kind, note, at)) in &running {
+        if seen.contains(job) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO tasks (source, kind, title, ref, url, agent, origin, job, note, status,
+                                created_at, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'working', ?10, ?11, ?10)",
+            params![
+                source, kind, title, reference, url, agent, origin, job, note, ts, at
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        event(
+            tx,
+            ts,
+            "task_started",
+            Some(id),
+            json!({"source": source, "origin": origin}),
+        )?;
+        started += 1;
+    }
+    // Runs that ended while nobody was looking: recorded once, without waking anyone.
+    for (job, d) in finished {
+        if running.contains_key(&job) {
+            continue;
+        }
+        let known: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE origin = ?1 AND job = ?2)",
+            params![origin, job],
+            |r| r.get(0),
+        )?;
+        let Some(title) = clean(d.title.clone(), MAX_TITLE) else {
+            continue;
+        };
+        if known {
+            continue;
+        }
+        let outcome = outcome_of(&d.outcome)?;
+        let at = d.finished_at.filter(|t| *t > 0 && *t <= ts).unwrap_or(ts);
+        let begun = d.started_at.filter(|t| *t > 0 && *t <= at).unwrap_or(at);
+        tx.execute(
+            "INSERT INTO tasks (source, kind, title, ref, url, agent, origin, job, status, summary,
+                                created_at, started_at, updated_at, finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            params![
+                source_of(d.source)?,
+                clean(d.kind, 20).map(|k| k.to_lowercase()),
+                title,
+                clean(d.reference, 200),
+                clean(d.url, 500),
+                agent_id(d.agent)?,
+                origin,
+                job,
+                outcome,
+                clean(d.summary, MAX_NOTE),
+                ts,
+                begun,
+                at
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        event(
+            tx,
+            ts,
+            "task_imported",
+            Some(id),
+            json!({"outcome": outcome, "origin": origin}),
+        )?;
+        imported += 1;
+    }
+    let queue_changed = replace_queue(tx, &origin, &queue, ts)?;
+
+    let mut closed = 0;
+    if let Some(list) = a.open {
+        let mut keep: std::collections::BTreeSet<String> = list
+            .into_iter()
+            .filter_map(|r| clean(Some(r), 200))
+            .collect();
+        keep.extend(running.values().filter_map(|r| r.3.clone()));
+        keep.extend(queue.iter().filter_map(|q| q.reference.clone()));
+        let refs: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT ref FROM tasks WHERE origin = ?1 AND ref IS NOT NULL
+                 AND closed_at IS NULL AND status NOT IN ('working', 'waiting_feedback')",
+            )?;
+            stmt.query_map([&origin], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for r in refs.into_iter().filter(|r| !keep.contains(r)) {
+            tx.execute(
+                "UPDATE tasks SET closed_at = ?1 WHERE origin = ?2 AND ref = ?3 AND closed_at IS NULL
+                 AND status NOT IN ('working', 'waiting_feedback')",
+                params![ts, origin, r],
+            )?;
+            event(
+                tx,
+                ts,
+                "task_closed",
+                None,
+                json!({"ref": r, "origin": origin}),
+            )?;
+            closed += 1;
+        }
+    }
+    Ok(json!({
+        "started": started,
+        "updated": updated,
+        "finished": ended,
+        "imported": imported,
+        "closed": closed,
+        "queue_changed": queue_changed,
+        "queued": queue.len(),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -633,14 +850,298 @@ mod tests {
             .unwrap()
     }
 
+    fn task(s: &Store, id: i64) -> (String, Option<String>, Option<String>, Option<i64>) {
+        s.conn
+            .query_row(
+                "SELECT status, agent, summary, finished_at FROM tasks WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    }
+
+    fn sync_at(s: &mut Store, ts: i64, args: Value) -> Value {
+        call_at(s, "sync", args, ts).unwrap_or_else(|e| panic!("sync: {e}"))
+    }
+
+    fn ids(s: &Store, origin: &str) -> Vec<i64> {
+        let mut stmt = s
+            .conn
+            .prepare("SELECT id FROM tasks WHERE origin = ?1 ORDER BY id")
+            .unwrap();
+        stmt.query_map([origin], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     #[test]
-    fn definitions_have_object_schemas() {
-        let defs = definitions();
-        assert_eq!(defs.len(), 8);
-        for d in defs {
-            assert_eq!(d.input_schema["type"], "object", "{}", d.name);
-            assert!(!d.description.is_empty());
+    fn start_and_queue_carry_the_agent() {
+        let mut s = store();
+        let id = ok(
+            &mut s,
+            "task_start",
+            json!({"source": "github", "title": "x", "ref": "o/r#1", "agent": " Susel "}),
+        )["id"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(task(&s, id).1.as_deref(), Some("susel"));
+        assert!(
+            err(
+                &mut s,
+                "task_start",
+                json!({"source": "github", "title": "x", "agent": "../etc"})
+            )
+            .contains("agent must be")
+        );
+        ok(
+            &mut s,
+            "queue_set",
+            json!({"items": [{"title": "q", "agent": "adam", "note": "retry at 14:32"}]}),
+        );
+        let q = s.queue().unwrap();
+        assert_eq!(q[0].agent.as_deref(), Some("adam"));
+        assert_eq!(q[0].note.as_deref(), Some("retry at 14:32"));
+    }
+
+    #[test]
+    fn sync_starts_updates_and_finishes_runs() {
+        let mut s = store();
+        let run = |job: &str, agent: &str, r: &str| {
+            json!({"job": job, "agent": agent, "ref": r, "title": format!("Item {r}"),
+                   "url": format!("https://github.com/o/r/issues/{}", &r[4..]), "kind": "work",
+                   "started_at": 900})
+        };
+        let r = sync_at(
+            &mut s,
+            1000,
+            json!({"origin": "flow", "running": [run("a1", "susel", "o/r#1"), run("b2", "zygfryd", "o/r#2")]}),
+        );
+        assert_eq!(
+            (r["started"].as_i64(), r["finished"].as_i64()),
+            (Some(2), Some(0))
+        );
+        let both = ids(&s, "flow");
+        let [a, _] = both[..] else { panic!("{both:?}") };
+        assert_eq!(task(&s, a).0, "working");
+        let started: i64 = s
+            .conn
+            .query_row("SELECT started_at FROM tasks WHERE id = ?1", [a], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(started, 900, "the reporter's start time");
+        // The same snapshot again changes nothing.
+        let r = sync_at(
+            &mut s,
+            1010,
+            json!({"origin": "flow", "running": [run("a1", "susel", "o/r#1"), run("b2", "zygfryd", "o/r#2")]}),
+        );
+        assert_eq!(
+            (
+                r["started"].as_i64(),
+                r["updated"].as_i64(),
+                r["finished"].as_i64()
+            ),
+            (Some(0), Some(0), Some(0))
+        );
+        let events = s.last_event_id().unwrap();
+        // a1 ends done, b2 gets a note, c3 starts.
+        let r = sync_at(
+            &mut s,
+            1100,
+            json!({"origin": "flow",
+                   "running": [{"job": "b2", "agent": "zygfryd", "ref": "o/r#2", "title": "Item o/r#2",
+                                "url": "https://github.com/o/r/issues/2", "kind": "work", "started_at": 900,
+                                "note": "attempt 2"},
+                               run("c3", "adam", "o/r#3")],
+                   "finished": [{"job": "a1", "outcome": "done", "summary": "PR #9 is up", "finished_at": 1090}]}),
+        );
+        assert_eq!(
+            (
+                r["started"].as_i64(),
+                r["updated"].as_i64(),
+                r["finished"].as_i64()
+            ),
+            (Some(1), Some(1), Some(1))
+        );
+        assert_eq!(
+            task(&s, a),
+            (
+                "done".into(),
+                Some("susel".into()),
+                Some("PR #9 is up".into()),
+                Some(1090)
+            )
+        );
+        assert!(
+            s.event_kinds_since(events)
+                .unwrap()
+                .contains(&"task_finished".to_owned())
+        );
+        let running = s.running().unwrap();
+        assert_eq!(
+            running
+                .iter()
+                .map(|t| t.agent.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["zygfryd", "adam"]
+        );
+        assert_eq!(running[0].note.as_deref(), Some("attempt 2"));
+        // Everything ends: c3 has no outcome (its run died), b2 went back into the queue.
+        sync_at(
+            &mut s,
+            1200,
+            json!({"origin": "flow",
+                   "queue": [{"job": "b2", "agent": "zygfryd", "ref": "o/r#2", "title": "Item o/r#2",
+                              "note": "retry at 14:32"}]}),
+        );
+        let ended: Vec<_> = ids(&s, "flow").into_iter().map(|id| task(&s, id)).collect();
+        assert_eq!(ended[1].0, "failed");
+        assert_eq!(
+            ended[1].2.as_deref(),
+            Some("ended without a result; retry at 14:32")
+        );
+        assert_eq!(ended[2].2.as_deref(), Some("ended without a result"));
+        assert!(s.running().unwrap().is_empty());
+        assert_eq!(s.queue().unwrap()[0].agent.as_deref(), Some("zygfryd"));
+        // The retry of b2 runs again under the same job: a new task.
+        sync_at(
+            &mut s,
+            1300,
+            json!({"origin": "flow", "running": [run("b2", "zygfryd", "o/r#2")]}),
+        );
+        assert_eq!(ids(&s, "flow").len(), 4);
+        assert_eq!(s.running().unwrap().len(), 1);
+        assert!(s.queue().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sync_records_unseen_runs_once_and_leaves_others_alone() {
+        let mut s = store();
+        let other = ok(
+            &mut s,
+            "task_start",
+            json!({"source": "telegram", "title": "chat"}),
+        )["id"]
+            .as_i64()
+            .unwrap();
+        ok(&mut s, "queue_set", json!({"items": [{"title": "plain"}]}));
+        sync_at(
+            &mut s,
+            1000,
+            json!({"origin": "alice", "running": [{"job": "r@v1#1", "agent": "alice", "title": "Announce r v1"}],
+                   "queue": [{"agent": "alice", "title": "Announce r v2"}]}),
+        );
+        let finished = json!({"origin": "flow", "finished": [
+            {"job": "x", "outcome": "done", "title": "Old", "agent": "adam", "ref": "o/r#5",
+             "started_at": 100, "finished_at": 200},
+            {"job": "y", "outcome": "failed", "summary": "no title: skipped"}]});
+        let events = s.last_event_id().unwrap();
+        assert_eq!(sync_at(&mut s, 1000, finished.clone())["imported"], 1);
+        assert_eq!(sync_at(&mut s, 1010, finished)["imported"], 0, "only once");
+        assert_eq!(
+            s.event_kinds_since(events).unwrap(),
+            ["task_imported"],
+            "an import wakes nobody"
+        );
+        let x = ids(&s, "flow")[0];
+        assert_eq!(
+            task(&s, x),
+            ("done".into(), Some("adam".into()), None, Some(200))
+        );
+        // Other origins and plain tasks are untouched by flow's syncs.
+        assert_eq!(task(&s, other).0, "working");
+        assert_eq!(s.running().unwrap().len(), 2);
+        let q: Vec<_> = s.queue().unwrap().into_iter().map(|q| q.title).collect();
+        assert_eq!(q, ["plain", "Announce r v2"], "'' first, then by origin");
+        // An empty alice snapshot finishes its run and empties its queue only.
+        sync_at(&mut s, 1100, json!({"origin": "alice"}));
+        assert_eq!(s.running().unwrap().len(), 1);
+        assert_eq!(s.queue().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sync_open_list_closes_the_rest() {
+        let mut s = store();
+        for (job, r, outcome) in [("a", "o/r#1", "failed"), ("b", "o/r#2", "failed")] {
+            sync_at(
+                &mut s,
+                1000,
+                json!({"origin": "flow", "running": [{"job": job, "ref": r, "title": r}]}),
+            );
+            sync_at(
+                &mut s,
+                1001,
+                json!({"origin": "flow", "finished": [{"job": job, "outcome": outcome}]}),
+            );
         }
+        assert_eq!(s.needs_you().unwrap().len(), 2);
+        // Without `open` nothing is closed.
+        sync_at(&mut s, 1002, json!({"origin": "flow"}));
+        assert_eq!(s.needs_you().unwrap().len(), 2);
+        let r = sync_at(&mut s, 1003, json!({"origin": "flow", "open": ["o/r#2"]}));
+        assert_eq!(r["closed"], 1);
+        let left: Vec<_> = s
+            .needs_you()
+            .unwrap()
+            .into_iter()
+            .map(|n| n.task.reference.unwrap())
+            .collect();
+        assert_eq!(left, ["o/r#2"]);
+    }
+
+    #[test]
+    fn sync_validation() {
+        let mut s = store();
+        assert!(err(&mut s, "sync", json!({"origin": "Bad origin"})).contains("origin must be"));
+        assert!(err(&mut s, "sync", json!({})).contains("missing field `origin`"));
+        assert!(
+            err(
+                &mut s,
+                "sync",
+                json!({"origin": "f", "running": [{"job": "a", "title": "t"}, {"job": "a", "title": "u"}]})
+            )
+            .contains("twice")
+        );
+        assert!(
+            err(
+                &mut s,
+                "sync",
+                json!({"origin": "f", "running": [{"job": " ", "title": "t"}]})
+            )
+            .contains("job must not be empty")
+        );
+        assert!(
+            err(
+                &mut s,
+                "sync",
+                json!({"origin": "f", "running": [{"job": "a", "title": "t", "source": "email"}]})
+            )
+            .contains("source must be")
+        );
+        let many: Vec<_> = (0..=MAX_SYNC_ITEMS)
+            .map(|i| json!({"title": format!("q{i}")}))
+            .collect();
+        assert!(err(&mut s, "sync", json!({"origin": "f", "queue": many})).contains("at most"));
+        sync_at(
+            &mut s,
+            1000,
+            json!({"origin": "f", "running": [{"job": "a", "title": "t"}]}),
+        );
+        assert!(
+            err(
+                &mut s,
+                "sync",
+                json!({"origin": "f", "finished": [{"job": "a", "outcome": "meh"}]})
+            )
+            .contains("outcome must be")
+        );
+        assert_eq!(
+            s.running().unwrap().len(),
+            1,
+            "a refused sync changes nothing"
+        );
     }
 
     #[test]

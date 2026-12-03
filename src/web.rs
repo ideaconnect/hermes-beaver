@@ -4,15 +4,17 @@
 //!
 //! - It reads what the kiosk reads, on the same 10 s tick: the store (read-only),
 //!   Hermes's files, /proc and /sys. It never writes; reconciling is the kiosk's job.
-//! - Three routes: `/` (one page, CSS and JS inline), `/state.json` and
-//!   `/favicon.svg`. `/state.json` is the page's own feed, polled every 5 s, and not
-//!   an API: its shape follows the page, and scripts use MCP or `call`. It carries
-//!   the build, and an open page reloads itself when that changes.
+//! - Routes: `/` (one page, CSS and JS inline), `/state.json`, `/favicon.svg` and
+//!   `/avatar/ID` (the agents' avatars from the config, read at start).
+//!   `/state.json` is the page's own feed, polled every 5 s, and not an API: its
+//!   shape follows the page, and scripts use `call`. It carries the build, and an
+//!   open page reloads itself when that changes.
 //! - No TLS: it listens where `[web] listen` says, on the LAN. With `[web]
 //!   token_file` set, every request must carry that token: the desktop app
 //!   (`desktop/`) sends it as a bearer token, a browser as the password of the
 //!   sign-in prompt a 401 brings up. Without it, there's no login.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -24,7 +26,7 @@ use chrono::{Local, TimeZone};
 use serde::Serialize;
 use tiny_http::Method;
 
-use crate::config::Config;
+use crate::config::{Config, MAX_AVATAR_BYTES};
 use crate::display::{self, Schedule};
 use crate::feed::{Access, Feed, Mode};
 use crate::store;
@@ -99,6 +101,8 @@ struct Site {
     mascot_title: String,
     /// `[web] token_file`'s token, which every request must carry when set.
     token: Option<String>,
+    /// Agent id -> (image, content type), from `[agents]`.
+    avatars: HashMap<String, (Vec<u8>, &'static str)>,
     state: Mutex<Arc<State>>,
 }
 
@@ -171,6 +175,7 @@ impl Site {
             name: view::animal_name(&config.ui),
             mascot_title: view::mascot_title(&config.ui),
             token: None,
+            avatars: load_avatars(config),
             state: Mutex::new(Arc::new(state)),
         }
     }
@@ -253,7 +258,15 @@ impl Site {
             }
             "/favicon.svg" => Reply::new(200, "image/svg+xml", FAVICON.as_bytes().to_vec())
                 .with("Cache-Control", "max-age=86400"),
-            _ => Reply::text(404, "Not found.\n"),
+            p => match p
+                .strip_prefix("/avatar/")
+                .and_then(|id| self.avatars.get(id))
+            {
+                Some((body, kind)) => {
+                    Reply::new(200, kind, body.clone()).with("Cache-Control", "max-age=3600")
+                }
+                None => Reply::text(404, "Not found.\n"),
+            },
         }
     }
 
@@ -284,6 +297,51 @@ impl Site {
             },
             dashboard: view::dashboard(&state, &self.config, now, Fit::All, view::loadavg()),
         }
+    }
+}
+
+/// Reads every configured avatar that is a PNG, JPEG or WebP of at most
+/// [`MAX_AVATAR_BYTES`]; the rest are reported and left out (the page shows the
+/// agent's initial instead).
+fn load_avatars(config: &Config) -> HashMap<String, (Vec<u8>, &'static str)> {
+    let mut out = HashMap::new();
+    for (id, path) in config.avatar_paths() {
+        let read = std::fs::metadata(&path).and_then(|m| {
+            if m.len() > MAX_AVATAR_BYTES {
+                Err(std::io::Error::other(format!(
+                    "{} bytes, over {MAX_AVATAR_BYTES}",
+                    m.len()
+                )))
+            } else {
+                std::fs::read(&path)
+            }
+        });
+        match read {
+            Ok(body) => match image_type(&body) {
+                Some(kind) => {
+                    out.insert(id, (body, kind));
+                }
+                None => eprintln!(
+                    "hermes-beaver: avatar of {id} ({}) is not a PNG, JPEG or WebP",
+                    path.display()
+                ),
+            },
+            Err(e) => eprintln!("hermes-beaver: avatar of {id} ({}): {e}", path.display()),
+        }
+    }
+    out
+}
+
+/// The content type of an image, from its first bytes.
+fn image_type(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 
@@ -400,6 +458,7 @@ mod tests {
     fn site(state: State) -> Site {
         let mut config = Config::default();
         config.ui.animal_name = Some("Suseł".into());
+        config.display.enabled = true;
         Site::new(&config, &Mode::Live, "1.0-abc".into(), state)
     }
 
@@ -477,6 +536,71 @@ mod tests {
         let r = get(&site, "/state.json", None);
         let v: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(v["screen"], "", "the page hides an empty one");
+    }
+
+    #[test]
+    fn serves_the_agents_avatars_only() {
+        let dir = std::env::temp_dir().join(format!("hb-avatars-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest-of-a-png".to_vec();
+        std::fs::write(dir.join("susel.png"), &png).unwrap();
+        std::fs::write(dir.join("adam.txt"), "not an image").unwrap();
+        std::fs::write(
+            dir.join("big.jpg"),
+            vec![0xff; MAX_AVATAR_BYTES as usize + 1],
+        )
+        .unwrap();
+        let mut config = Config::default();
+        for (id, file) in [
+            ("susel", "susel.png"),
+            ("adam", "adam.txt"),
+            ("big", "big.jpg"),
+            ("gone", "gone.png"),
+        ] {
+            config.agents.insert(
+                id.into(),
+                crate::config::AgentConfig {
+                    name: None,
+                    avatar: Some(dir.join(file).display().to_string()),
+                },
+            );
+        }
+        let site = Site::new(&config, &Mode::Live, "1".into(), State::default())
+            .with_token(Some("t".repeat(20)));
+        let ok = site.reply(
+            &Method::Get,
+            "/avatar/susel",
+            None,
+            Some(&format!("Bearer {}", "t".repeat(20))),
+            0,
+        );
+        assert_eq!(ok.status, 200);
+        assert_eq!(header(&ok, "Content-Type"), Some("image/png"));
+        assert_eq!(ok.body, png);
+        assert_eq!(
+            site.reply(&Method::Get, "/avatar/susel", None, None, 0)
+                .status,
+            401,
+            "the token guards avatars too"
+        );
+        for path in [
+            "/avatar/adam",
+            "/avatar/big",
+            "/avatar/gone",
+            "/avatar/zygfryd",
+            "/avatar/../susel.png",
+            "/avatar/",
+        ] {
+            let r = site.reply(
+                &Method::Get,
+                path,
+                None,
+                Some(&format!("Bearer {}", "t".repeat(20))),
+                0,
+            );
+            assert_eq!(r.status, 404, "{path}");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Health rules: decide whether the red banner (and the broken animal) is on.
 //!
-//! These read Hermes directly because a broken agent can't report its own
-//! breakage over MCP: a run that fails before the model starts never calls a tool.
+//! These read Hermes directly because a broken Hermes can't report its own
+//! breakage: a gate whose cron job stops running never calls `sync` again.
 
 use std::time::Duration;
 
