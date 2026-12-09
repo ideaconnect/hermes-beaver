@@ -5,7 +5,8 @@ BIN   := target/release/hermes-beaver
 STAGE := /tmp/hermes-beaver-deploy
 SSH   := ssh -o BatchMode=yes
 
-.PHONY: build test lint demo demo-web deploy check-env desktop desktop-test desktop-rpm
+.PHONY: build test lint demo demo-web deploy deploy-local check-env check-user desktop desktop-test \
+	desktop-image desktop-rpm desktop-test-fedora
 
 build:
 	cargo build --release
@@ -24,16 +25,26 @@ desktop:
 desktop-test:
 	cd desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
-# The desktop app's RPM for Fedora, built in a Fedora container (desktop/fedora/), into
-# desktop/dist/. FEDORA: the oldest release it must install on.
+# The desktop app in a Fedora container (desktop/fedora/): any Linux host with Docker, no
+# WebKitGTK headers needed. FEDORA: the oldest release the RPM must install on. The image and
+# the volume hermes-beaver-desktop-fedora$(FEDORA) (Cargo's cache) are reused between runs.
 FEDORA ?= 44
-desktop-rpm:
-	docker build -t hermes-beaver-desktop-fedora$(FEDORA) --build-arg FEDORA=$(FEDORA) \
+DESKTOP_IMAGE := hermes-beaver-desktop-fedora$(FEDORA)
+DESKTOP_RUN = docker run --rm -v "$(CURDIR)":/src:ro -v $(DESKTOP_IMAGE):/build
+
+desktop-image:
+	docker build -t $(DESKTOP_IMAGE) --build-arg FEDORA=$(FEDORA) \
 		-f desktop/fedora/Containerfile desktop/fedora
+
+# The RPM, into desktop/dist/.
+desktop-rpm: desktop-image
 	mkdir -p desktop/dist
-	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/desktop/dist":/out \
-		-v hermes-beaver-desktop-fedora$(FEDORA):/build -e OUT_OWNER=$$(id -u):$$(id -g) \
-		hermes-beaver-desktop-fedora$(FEDORA)
+	$(DESKTOP_RUN) -v "$(CURDIR)/desktop/dist":/out -e OUT_OWNER=$$(id -u):$$(id -g) \
+		$(DESKTOP_IMAGE) rpm
+
+# desktop-test against Fedora's WebKitGTK, for hosts without its headers.
+desktop-test-fedora: desktop-image
+	$(DESKTOP_RUN) $(DESKTOP_IMAGE) test
 
 demo:
 	cargo run --release -- demo
@@ -45,6 +56,9 @@ demo-web:
 check-env:
 	@test -n "$(DEPLOY_HOST)" -a -n "$(DEPLOY_USER)" || { echo "Missing secrets/deploy.env: cp -r secrets.example secrets"; exit 1; }
 
+check-user:
+	@test -n "$(DEPLOY_USER)" || { echo "Missing DEPLOY_USER in secrets/deploy.env: cp -r secrets.example secrets"; exit 1; }
+
 deploy: check-env build
 	$(SSH) $(DEPLOY_HOST) "rm -rf $(STAGE) && mkdir -m 700 $(STAGE)"
 	scp -q $(BIN) deploy/* $(DEPLOY_HOST):$(STAGE)/
@@ -52,3 +66,12 @@ deploy: check-env build
 	@if [ -f secrets/sway.conf ]; then scp -q secrets/sway.conf $(DEPLOY_HOST):$(STAGE)/sway-host.conf; fi
 	@if [ -d secrets/avatars ]; then scp -q -r secrets/avatars $(DEPLOY_HOST):$(STAGE)/avatars; fi
 	$(SSH) $(DEPLOY_HOST) "DEPLOY_USER=$(DEPLOY_USER) DEPLOY_KIOSK=$(or $(DEPLOY_KIOSK),yes) bash $(STAGE)/install.sh $(STAGE) && rm -rf $(STAGE)"
+
+# The same as deploy, onto the machine you build on (no SSH; install.sh runs through sudo).
+deploy-local: check-user build
+	@set -e; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	cp $(BIN) deploy/* "$$stage"/; \
+	if [ -f secrets/config.toml ]; then cp secrets/config.toml "$$stage"/config.toml; fi; \
+	if [ -f secrets/sway.conf ]; then cp secrets/sway.conf "$$stage"/sway-host.conf; fi; \
+	if [ -d secrets/avatars ]; then cp -r secrets/avatars "$$stage"/avatars; fi; \
+	sudo DEPLOY_USER=$(DEPLOY_USER) DEPLOY_KIOSK=$(or $(DEPLOY_KIOSK),yes) bash "$$stage"/install.sh "$$stage"
