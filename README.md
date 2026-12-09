@@ -8,14 +8,14 @@ A lightweight, full-screen dashboard that runs next to [Hermes Agent](https://gi
 - an ASCII animal, a beaver or a ground squirrel, whose mood follows the agent (working, napping, needs you, broken);
 - a red banner when Hermes itself is unhealthy;
 - a clock with ticking seconds, so you can tell at a glance that the screen isn't frozen;
-- a read-only web page with the same dashboard, for the other computers and phones on your LAN;
+- a read-only web page with the same dashboard, for the other computers and phones on your LAN, or from anywhere behind a reverse proxy;
 - a desktop app ([Tauri](https://tauri.app), on the system's web view) that opens that page in a window of its own or full screen, with a token.
 
 Hermes's cron gate scripts report what they hand to the agents and how it ended, with `hermes-beaver call sync` (see [REPORTING.md](REPORTING.md)). The model never reports anything: there is no MCP server and nothing about the dashboard in any prompt, so it costs no tokens.
 
 By default it leaves the monitor alone. Optionally it dims the backlight over DDC/CI (`[brightness]`) and puts the monitor into standby on a schedule (`[display] enabled = true`, see [Monitor](#monitor)).
 
-Written in Rust with [Slint](https://slint.dev): one binary of about 17 MB that idles at about 0% CPU and about 40 MB RSS (16 MB of it are the two frame buffers it shares with the compositor). It's a Wayland client. On the host it runs in a kiosk session: [sway](https://swaywm.org) with no bar, no menus and no Xwayland, rendering on the GPU. The layout is drawn for a 1920x1080 logical screen: on a 1440p output give sway `scale 1.333333`, on 4K `scale 2`, and it stays the same, only sharper. [PLAN.md](PLAN.md) has the design; the [project board](https://github.com/orgs/ideaconnect/projects/7) tracks progress.
+Written in Rust with [Slint](https://slint.dev): one binary of about 17 MB that idles at about 0% CPU and about 40 MB RSS (16 MB of it are the two frame buffers it shares with the compositor). It's a Wayland client. On a host with a monitor it runs in a kiosk session: [sway](https://swaywm.org) with no bar, no menus and no Xwayland, rendering on the GPU. Without one (or to keep the monitor for something else), deploy only the web view and watch it in a browser or the desktop app (`DEPLOY_KIOSK=no`, see [Deploying](#deploying)). The layout is drawn for a 1920x1080 logical screen: on a 1440p output give sway `scale 1.333333`, on 4K `scale 2`, and it stays the same, only sharper. [PLAN.md](PLAN.md) has the design; the [project board](https://github.com/orgs/ideaconnect/projects/7) tracks progress.
 
 ## Commands
 
@@ -40,6 +40,8 @@ make demo      # run the demo locally (works under WSLg)
 make demo-web  # the web view on made-up data: http://127.0.0.1:8788/
 make desktop   # the desktop app, a release build (see Desktop app)
 make desktop-test  # its rustfmt, clippy and tests
+make desktop-test-fedora  # the same in a Fedora container, for hosts without the WebKitGTK headers
+make desktop-rpm   # the desktop app's RPM for Fedora (see Desktop app)
 ```
 
 ## Deploying
@@ -59,6 +61,8 @@ make deploy
 - replaces the display manager with the kiosk session: [`hermes-beaver-kiosk.service`](deploy/hermes-beaver-kiosk.service) runs sway on tty7 as the desktop user. LightDM is disabled and masked, so no X server starts. Sway starts the dashboard;
 - installs and enables the web view's user unit, [`hermes-beaver-web.service`](deploy/hermes-beaver-web.service), and restarts it. Lingering starts it at boot, without sway. When the config names a `[web] token_file` that doesn't exist yet, it generates one: 64 hex characters, readable by root and the desktop user only;
 - restarts sway only when its config changed, otherwise just the dashboard.
+
+`make deploy` needs SSH as root to `DEPLOY_HOST`. To deploy onto the machine you build on, `make deploy-local` stages the same files in a temporary directory and runs `install.sh` through `sudo`; from `secrets/deploy.env` it reads only `DEPLOY_USER` and `DEPLOY_KIOSK`.
 
 `DEPLOY_KIOSK=no` in `secrets/deploy.env` installs the web view only, for a host without a monitor or one you want back: no sway, no dashboard unit, no change to the display manager. A kiosk installed before is stopped and disabled (its files stay), so the screen falls back to the text console. `DEPLOY_KIOSK=yes` (the default) turns it on again.
 
@@ -168,7 +172,7 @@ Everything it serves is `Cache-Control: no-store` or `private`, so a CDN in fron
 - **How:** the window loads `beaver://localhost/`, which the app answers itself: its own setup page, or the dashboard's page fetched with the token. So the page is the one a browser gets, and it never sees the token. The app defines no Tauri commands or capabilities.
 - **Icon:** the web view's favicon, [`web/favicon.svg`](web/favicon.svg), in the sizes each system wants (`desktop/icons/`, made with `cargo tauri icon`).
 
-Building needs Rust and, on Linux, the web view's headers (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev`). At run time it needs `libwebkit2gtk-4.1-0` on Linux and WebView2 on Windows (part of Windows 11; Tauri's Windows installers fetch it where it's missing); macOS has its web view already.
+Building needs Rust and, on Linux, the web view's headers (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev`; Fedora: `sudo dnf install webkit2gtk4.1-devel gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel librsvg2-devel`). Without them, `make desktop-test-fedora` runs the crate's checks in a container. At run time it needs `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, and WebView2 on Windows (part of Windows 11; Tauri's Windows installers fetch it where it's missing); macOS has its web view already.
 
 ```sh
 make desktop                       # desktop/target/release/hermes-beaver-desktop (about 9 MB)
@@ -183,9 +187,11 @@ make desktop-rpm             # desktop/dist/hermes-beaver-*.x86_64.rpm, built in
 make desktop-rpm FEDORA=45   # against a later release (an RPM installs on the release it was built on and later)
 ```
 
-It links against Fedora's own WebKitGTK and glibc ([`desktop/fedora/`](desktop/fedora/)). On the Fedora machine:
+It links against Fedora's own WebKitGTK and glibc ([`desktop/fedora/`](desktop/fedora/)): the image has Fedora's Rust, the WebKitGTK headers and the Tauri CLI, compiled into it with `cargo install` (several minutes, once per image). The image and the volume with Cargo's cache, both named `hermes-beaver-desktop-fedora44` (after `FEDORA`), are reused by later runs and take about 7 GB together; `docker image rm` and `docker volume rm` them to get the space back. The RPM is about 3.5 MB and requires only `libgtk-3.so.0` and `libwebkit2gtk-4.1.so.0`. On the Fedora machine:
 
 ```sh
-sudo dnf install ./hermes-beaver-*.x86_64.rpm   # pulls in webkit2gtk4.1
-hermes-beaver-desktop                                    # or "hermes-beaver" in the app menu
+sudo dnf install ./hermes-beaver-*.x86_64.rpm   # pulls in webkit2gtk4.1; a local file, so dnf skips the OpenPGP check
+hermes-beaver-desktop                           # or "hermes-beaver" in the app menu
 ```
+
+It isn't signed and comes from no repository, so updates are by hand: a build with a higher `version` (in `desktop/Cargo.toml`) installs over the old one with the same command; one with the same version needs `sudo dnf reinstall`.
