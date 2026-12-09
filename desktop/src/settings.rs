@@ -76,20 +76,27 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// The web view's base address from what the user typed: `susel:8788`,
-/// `192.168.1.10:8788`, `http://susel:8788/`. HTTP unless it says HTTPS; no
-/// trailing slash. A path stays, for a reverse proxy that serves it under one.
+/// `192.168.1.10:8788`, `http://susel:8788/`, `taskforce.example.com`. Without a
+/// scheme, an IP address or a LAN name gets HTTP (the web view itself) and any other
+/// name HTTPS (a reverse proxy), so the token never goes out in plain text by
+/// default. No trailing slash. A path stays, for a reverse proxy that serves it under one.
 pub fn normalize_server(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Enter the dashboard's address.".into());
     }
-    let with_scheme = if input.contains("://") {
-        input.to_owned()
+    let parse =
+        |text: &str| Url::parse(text).map_err(|e| format!("\"{input}\" is not an address: {e}."));
+    let url = if input.contains("://") {
+        parse(input)?
     } else {
-        format!("http://{input}")
+        let url = parse(&format!("http://{input}"))?;
+        if on_the_lan(&url) {
+            url
+        } else {
+            parse(&format!("https://{input}"))?
+        }
     };
-    let url =
-        Url::parse(&with_scheme).map_err(|e| format!("\"{input}\" is not an address: {e}."))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!(
             "\"{input}\" must be an http:// or https:// address."
@@ -109,6 +116,21 @@ pub fn normalize_server(input: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// An IP address, or a name only the LAN resolves: a single label (`susel`,
+/// `localhost`) or one under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`.
+/// The web view answers to these names only (its `local_host`).
+fn on_the_lan(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let name = host.trim_end_matches('.');
+    const LOCAL: &[&str] = &[".local", ".lan", ".home", ".home.arpa", ".internal"];
+    !name.contains('.') || LOCAL.iter().any(|s| name.ends_with(s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +145,20 @@ mod tests {
             ("http://proxy.lan/beaver/", "http://proxy.lan/beaver"),
             ("HTTP://Susel.LAN:8788", "http://susel.lan:8788"),
             ("[::1]:8788", "http://[::1]:8788"),
+            ("localhost:8788", "http://localhost:8788"),
+            ("susel.home.arpa", "http://susel.home.arpa"),
+            // A public name is a reverse proxy: HTTPS unless the address says otherwise.
+            ("taskforce.idct.tech", "https://taskforce.idct.tech"),
+            ("Taskforce.IDCT.tech/", "https://taskforce.idct.tech"),
+            (
+                "beaver.example.com:8443/dash",
+                "https://beaver.example.com:8443/dash",
+            ),
+            (
+                "https://beaver.example.com:443/",
+                "https://beaver.example.com",
+            ),
+            ("http://beaver.example.com", "http://beaver.example.com"),
         ] {
             assert_eq!(normalize_server(typed).as_deref(), Ok(want), "{typed}");
         }
