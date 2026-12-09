@@ -176,4 +176,16 @@ cargo install tauri-cli --version "^2" --locked
 cd desktop && cargo tauri build    # installers with a launcher entry and the icon: .deb, .rpm and AppImage on Linux, .msi and setup.exe on Windows, .app and .dmg on macOS
 ```
 
-Build each system's installers on that system.
+Build each system's installers on that system, except Fedora's RPM, which any Linux host with Docker makes:
+
+```sh
+make desktop-rpm             # desktop/dist/hermes-beaver-*.x86_64.rpm, built in a fedora:44 container
+make desktop-rpm FEDORA=45   # against a later release (an RPM installs on the release it was built on and later)
+```
+
+It links against Fedora's own WebKitGTK and glibc ([`desktop/fedora/`](desktop/fedora/)). On the Fedora machine:
+
+```sh
+sudo dnf install ./hermes-beaver-*.x86_64.rpm   # pulls in webkit2gtk4.1
+hermes-beaver-desktop                                    # or "hermes-beaver" in the app menu
+```

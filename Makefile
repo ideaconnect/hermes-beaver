@@ -5,7 +5,7 @@ BIN   := target/release/hermes-beaver
 STAGE := /tmp/hermes-beaver-deploy
 SSH   := ssh -o BatchMode=yes
 
-.PHONY: build test lint demo demo-web deploy check-env desktop desktop-test
+.PHONY: build test lint demo demo-web deploy check-env desktop desktop-test desktop-rpm
 
 build:
 	cargo build --release
@@ -23,6 +23,17 @@ desktop:
 
 desktop-test:
 	cd desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
+# The desktop app's RPM for Fedora, built in a Fedora container (desktop/fedora/), into
+# desktop/dist/. FEDORA: the oldest release it must install on.
+FEDORA ?= 44
+desktop-rpm:
+	docker build -t hermes-beaver-desktop-fedora$(FEDORA) --build-arg FEDORA=$(FEDORA) \
+		-f desktop/fedora/Containerfile desktop/fedora
+	mkdir -p desktop/dist
+	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/desktop/dist":/out \
+		-v hermes-beaver-desktop-fedora$(FEDORA):/build -e OUT_OWNER=$$(id -u):$$(id -g) \
+		hermes-beaver-desktop-fedora$(FEDORA)
 
 demo:
 	cargo run --release -- demo
