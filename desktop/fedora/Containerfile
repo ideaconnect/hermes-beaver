@@ -1,0 +1,26 @@
+# The desktop app's Fedora build: an RPM linked against Fedora's own WebKitGTK and glibc,
+# made on any Linux host with Docker. `make desktop-rpm` builds this image and runs
+# build.sh in it (README, "Desktop app"). An RPM built on Fedora N installs on N and later,
+# so FEDORA is the oldest release still supported.
+ARG FEDORA=44
+FROM fedora:${FEDORA}
+
+# Rust from Fedora (rustfmt and clippy for `build.sh test`); WebKitGTK and GTK headers for the
+# app; OpenSSL and Perl for the Tauri CLI.
+RUN dnf -y install --setopt=install_weak_deps=False \
+        rust cargo rustfmt clippy gcc pkgconf-pkg-config openssl-devel perl \
+        webkit2gtk4.1-devel gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel librsvg2-devel \
+        file tar \
+    && dnf clean all
+
+# The Tauri CLI, built once into this image. Not the npm package: its prebuilt binary
+# under Fedora's Node segfaults now and then on exit (exit 139 after printing its result).
+ARG TAURI_CLI=2
+RUN cargo install --locked --root /usr/local tauri-cli --version "^${TAURI_CLI}" \
+    && rm -rf /root/.cargo/registry /root/.cargo/git \
+    && cargo tauri --version
+
+ENV CARGO_HOME=/build/cargo CARGO_TARGET_DIR=/build/target
+COPY build.sh /usr/local/bin/build
+ENTRYPOINT ["/usr/local/bin/build"]
+CMD ["rpm"]

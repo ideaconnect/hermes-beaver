@@ -1,5 +1,8 @@
 # Cargo's build output
 /target/
 
+# make desktop-rpm's output
+/dist/
+
 # Tauri's generated schemas (capability auto-completion)
 /gen/schemas
