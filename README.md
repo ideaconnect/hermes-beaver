@@ -129,7 +129,7 @@ Brightness is separate: `[brightness] method = "off"` stops the DDC/CI dimming a
 
 ## Web view
 
-`hermes-beaver web` serves the dashboard as a page for other computers and phones on the LAN, at the address in `[web] listen`. It's read-only: no buttons and no TLS, so keep it on the LAN. It runs as its own process, so it keeps working while the kiosk or sway is down, and it never writes to the store (reconciliation stays with the kiosk).
+`hermes-beaver web` serves the dashboard as a page for other computers and phones on the LAN, at the address in `[web] listen`. It's read-only: no buttons and no TLS of its own, so keep it on the LAN or behind a reverse proxy ([Outside the LAN](#outside-the-lan)). It runs as its own process, so it keeps working while the kiosk or sway is down, and it never writes to the store (reconciliation stays with the kiosk).
 
 With `[web] token_file` set, every request must carry the token in that file (surrounding whitespace aside; at least 16 printable characters): the [desktop app](#desktop-app) asks for it once and sends it as `Authorization: Bearer`, and a browser gets a sign-in prompt, where any user name and the token as the password let it in. The file is read when the web view starts: after changing it, `systemctl --user restart hermes-beaver-web`. If it can't be read, the web view doesn't start, rather than open up. Without `token_file` there's no login.
 
@@ -141,7 +141,21 @@ The page shows what the kiosk shows, plus:
 
 The page polls `/state.json` every 5 s. That JSON is the page's own feed, not an API: its shape changes with the page. Scripts use `call`. After a deploy, open pages reload themselves. The agents' avatars come from `/avatar/ID`, behind the token like everything else.
 
-It answers only to an IP address or a LAN name (a single label such as `hermes`, or `*.local`, `*.lan`, `*.home`, `*.home.arpa`, `*.internal`). A request under any other host name, which is what DNS rebinding from a web page looks like, gets 403. To put it behind a reverse proxy under a public name later, have the proxy send the upstream's address as `Host`, and add a login there.
+It answers only to an IP address or a LAN name (a single label such as `hermes`, or `*.local`, `*.lan`, `*.home`, `*.home.arpa`, `*.internal`). A request under any other host name, which is what DNS rebinding from a web page looks like, gets 403.
+
+### Outside the LAN
+
+The web view speaks plain HTTP, so it goes on the internet only behind a reverse proxy that adds TLS, and only with `[web] token_file` set: the token is the one login. The proxy must send the upstream's address as `Host`. With Caddy:
+
+```caddyfile
+taskforce.example.com {
+	reverse_proxy 192.168.1.10:8788 {
+		header_up Host {upstream_hostport}
+	}
+}
+```
+
+Everything it serves is `Cache-Control: no-store` or `private`, so a CDN in front (Cloudflare, say) keeps none of it for requests without the token. Open `https://taskforce.example.com/` in a browser (any user name, the token as password) or enter that address in the desktop app.
 
 ## Desktop app
 

@@ -256,15 +256,16 @@ impl Site {
                 let body = serde_json::to_vec(&self.page_state(now_ms)).unwrap_or_default();
                 Reply::new(200, "application/json", body).with("Cache-Control", "no-store")
             }
+            // Cached by the browser only (private): behind a reverse proxy and a CDN, a shared
+            // cache would hand these to requests without the token.
             "/favicon.svg" => Reply::new(200, "image/svg+xml", FAVICON.as_bytes().to_vec())
-                .with("Cache-Control", "max-age=86400"),
+                .with("Cache-Control", "private, max-age=86400"),
             p => match p
                 .strip_prefix("/avatar/")
                 .and_then(|id| self.avatars.get(id))
             {
-                Some((body, kind)) => {
-                    Reply::new(200, kind, body.clone()).with("Cache-Control", "max-age=3600")
-                }
+                Some((body, kind)) => Reply::new(200, kind, body.clone())
+                    .with("Cache-Control", "private, max-age=3600"),
                 None => Reply::text(404, "Not found.\n"),
             },
         }
@@ -578,6 +579,11 @@ mod tests {
         assert_eq!(header(&ok, "Content-Type"), Some("image/png"));
         assert_eq!(ok.body, png);
         assert_eq!(
+            header(&ok, "Cache-Control"),
+            Some("private, max-age=3600"),
+            "no shared cache (a proxy, a CDN) may keep what the token guards"
+        );
+        assert_eq!(
             site.reply(&Method::Get, "/avatar/susel", None, None, 0)
                 .status,
             401,
@@ -610,6 +616,10 @@ mod tests {
         let fav = get(&site, "/favicon.svg", None);
         assert_eq!(fav.status, 200);
         assert_eq!(header(&fav, "Content-Type"), Some("image/svg+xml"));
+        assert_eq!(
+            header(&fav, "Cache-Control"),
+            Some("private, max-age=86400")
+        );
         let post = site.reply(&Method::Post, "/", None, None, 0);
         assert_eq!(post.status, 405);
         assert_eq!(header(&post, "Allow"), Some("GET, HEAD"));
