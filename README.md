@@ -60,6 +60,8 @@ make deploy
 - installs and enables the web view's user unit, [`hermes-beaver-web.service`](deploy/hermes-beaver-web.service), and restarts it. Lingering starts it at boot, without sway. When the config names a `[web] token_file` that doesn't exist yet, it generates one: 64 hex characters, readable by root and the desktop user only;
 - restarts sway only when its config changed, otherwise just the dashboard.
 
+`DEPLOY_KIOSK=no` in `secrets/deploy.env` installs the web view only, for a host without a monitor or one you want back: no sway, no dashboard unit, no change to the display manager. A kiosk installed before is stopped and disabled (its files stay), so the screen falls back to the text console. `DEPLOY_KIOSK=yes` (the default) turns it on again.
+
 Run it again at any time; it's idempotent. To go back to X: `systemctl disable --now hermes-beaver-kiosk && systemctl unmask lightdm && systemctl enable --now lightdm`, after reinstalling LightDM and a desktop if you removed them, and deploy a build with Slint's `backend-winit-x11`.
 
 To connect Hermes, see [REPORTING.md](REPORTING.md): its gate scripts call `hermes-beaver call sync`; nothing is registered in Hermes itself.
