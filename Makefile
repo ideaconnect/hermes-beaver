@@ -6,7 +6,7 @@ STAGE := /tmp/hermes-beaver-deploy
 SSH   := ssh -o BatchMode=yes
 
 .PHONY: build test lint demo demo-web deploy deploy-local check-env check-user desktop desktop-test \
-	desktop-image desktop-rpm desktop-test-fedora
+	desktop-image desktop-rpm desktop-test-fedora android-apk
 
 build:
 	cargo build --release
@@ -46,6 +46,28 @@ desktop-rpm: desktop-image
 desktop-test-fedora: desktop-image
 	$(DESKTOP_RUN) $(DESKTOP_IMAGE) test
 
+# The Android app, a signed APK into desktop/dist/. Needs the Android SDK with an NDK, a JDK,
+# the Tauri CLI and the Rust targets (README, Android app). The signing key is made once, in
+# secrets/: keep a copy, because Android only updates an app signed with the same key.
+# ANDROID_TARGETS: aarch64 for phones and tablets, x86_64 for the emulator.
+ANDROID_TARGETS ?= aarch64
+export ANDROID_HOME ?= $(HOME)/Android/Sdk
+export NDK_HOME ?= $(lastword $(sort $(wildcard $(ANDROID_HOME)/ndk/*)))
+APK := desktop/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+
+secrets/android.jks:
+	@mkdir -p secrets
+	@umask 077; pass=$$(openssl rand -hex 24); echo "password=$$pass" > secrets/android.properties; \
+	PASS=$$pass keytool -genkeypair -keystore $@ -storetype PKCS12 -storepass:env PASS -alias hermes-beaver \
+		-keyalg RSA -keysize 3072 -validity 20000 -dname "CN=hermes-beaver"
+	@echo "made the signing key $@ (password in secrets/android.properties): keep a copy of both"
+
+android-apk: secrets/android.jks
+	cd desktop && cargo tauri android build --ci --apk --target $(ANDROID_TARGETS)
+	mkdir -p desktop/dist
+	cp $(APK) desktop/dist/hermes-beaver.apk
+	@echo "Built desktop/dist/hermes-beaver.apk; install it with: adb install -r desktop/dist/hermes-beaver.apk"
+
 demo:
 	cargo run --release -- demo
 
@@ -54,10 +76,10 @@ demo-web:
 	cargo run --release -- web --demo
 
 check-env:
-	@test -n "$(DEPLOY_HOST)" -a -n "$(DEPLOY_USER)" || { echo "Missing secrets/deploy.env: cp -r secrets.example secrets"; exit 1; }
+	@test -n "$(DEPLOY_HOST)" -a -n "$(DEPLOY_USER)" || { echo "Missing secrets/deploy.env: cp -r secrets.example/. secrets"; exit 1; }
 
 check-user:
-	@test -n "$(DEPLOY_USER)" || { echo "Missing DEPLOY_USER in secrets/deploy.env: cp -r secrets.example secrets"; exit 1; }
+	@test -n "$(DEPLOY_USER)" || { echo "Missing DEPLOY_USER in secrets/deploy.env: cp -r secrets.example/. secrets"; exit 1; }
 
 deploy: check-env build
 	$(SSH) $(DEPLOY_HOST) "rm -rf $(STAGE) && mkdir -m 700 $(STAGE)"

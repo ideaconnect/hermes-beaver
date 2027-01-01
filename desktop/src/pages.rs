@@ -36,6 +36,10 @@ kbd { font: inherit; font-size: 0.8rem; border: 1px solid #343944; border-radius
   padding: 0 0.3rem; }
 "#;
 
+/// The keys a desktop window answers to; Android has a link under the dashboard instead.
+#[cfg(target_os = "android")]
+const KEYS: &str = "";
+#[cfg(not(target_os = "android"))]
 const KEYS: &str = "<footer><kbd>F11</kbd> full screen · <kbd>Esc</kbd> leave full screen · \
                     <kbd>Ctrl</kbd>+<kbd>,</kbd> these settings</footer>";
 
@@ -81,19 +85,20 @@ pub fn setup(server: &str, message: Option<&str>) -> String {
     };
     let body = format!(
         "<header>{ICON}<div><h1>Connect to the dashboard</h1>\
-         <p>hermes-beaver's web view, on your LAN.</p></div></header>\
+         <p>hermes-beaver's web view.</p></div></header>\
          {error}\
          <form method=\"post\" action=\"/__app/setup\">\
          <label for=\"server\">Address</label>\
          <input id=\"server\" name=\"server\" value=\"{server}\" placeholder=\"susel:8788\" \
-          required spellcheck=\"false\" autocapitalize=\"off\"{server_focus}>\
-         <p class=\"hint\">Where <code>hermes-beaver web</code> listens: <code>[web] listen</code> \
-          in its config.</p>\
+          required inputmode=\"url\" spellcheck=\"false\" autocapitalize=\"off\"{server_focus}>\
+         <p class=\"hint\">Where <code>hermes-beaver web</code> listens (<code>[web] listen</code> \
+          in its config), or the name it has on the internet.</p>\
          <label for=\"token\">Token</label>\
          <input id=\"token\" name=\"token\" type=\"password\" autocomplete=\"off\"{token_focus}>\
-         <p class=\"hint\">The contents of the file in <code>[web] token_file</code> on that \
-          machine, e.g. <code>sudo cat /etc/secrets/hermes-beaver-web.token</code>. Leave it \
-          empty if the web view has no token. It's kept in this computer's app settings.</p>\
+         <p class=\"hint\">This device's token from the file in <code>[web] token_file</code> on \
+          that machine, e.g. <code>sudo cat /etc/secrets/hermes-beaver-web.token</code>, without \
+          the device's name. Leave it empty if the web view has no token. It's kept in this \
+          app's settings.</p>\
          <div class=\"actions\"><button type=\"submit\">Connect</button></div>\
          </form>{KEYS}",
         error = error_box(message),
@@ -156,7 +161,9 @@ mod tests {
         assert!(html.contains("name=\"token\" type=\"password\" autocomplete=\"off\" autofocus"));
         assert!(!html.contains("<script"));
         let empty = setup("", None);
-        assert!(empty.contains("required spellcheck=\"false\" autocapitalize=\"off\" autofocus"));
+        assert!(empty.contains(
+            "required inputmode=\"url\" spellcheck=\"false\" autocapitalize=\"off\" autofocus"
+        ));
         assert!(!empty.contains("class=\"error\""));
     }
 

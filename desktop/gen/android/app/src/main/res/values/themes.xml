@@ -1,0 +1,6 @@
+<resources>
+    <!-- The page's background, so that starting doesn't flash white. Always dark, as the page. -->
+    <style name="Theme.hermes_beaver_desktop" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+    </style>
+</resources>
