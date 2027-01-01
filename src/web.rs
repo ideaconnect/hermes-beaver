@@ -10,9 +10,9 @@
 //!   shape follows the page, and scripts use `call`. It carries the build, and an
 //!   open page reloads itself when that changes.
 //! - No TLS: it listens where `[web] listen` says, on the LAN. With `[web]
-//!   token_file` set, every request must carry that token: the desktop app
-//!   (`desktop/`) sends it as a bearer token, a browser as the password of the
-//!   sign-in prompt a 401 brings up. Without it, there's no login.
+//!   token_file` set, every request must carry a token from it (one per device):
+//!   the app (`desktop/`) sends it as a bearer token, a browser as the password of
+//!   the sign-in prompt a 401 brings up. Without it, there's no login.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -26,7 +26,7 @@ use chrono::{Local, TimeZone};
 use serde::Serialize;
 use tiny_http::Method;
 
-use crate::config::{Config, MAX_AVATAR_BYTES};
+use crate::config::{Config, DeviceToken, MAX_AVATAR_BYTES};
 use crate::display::{self, Schedule};
 use crate::feed::{Access, Feed, Mode};
 use crate::store;
@@ -45,16 +45,13 @@ const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'un
 
 pub fn serve(config: &Config, mode: &Mode, store_path: &Path) -> Result<()> {
     let addr = config.web_listen()?;
-    let token = config.web_token()?;
+    let tokens = config.web_tokens()?;
     let server = tiny_http::Server::http(addr).map_err(|e| anyhow!("listening on {addr}: {e}"))?;
     let mut feed = Feed::new(config, mode, store_path, Access::ReadOnly)?;
     feed.refresh(store::now());
-    let login = if token.is_some() {
-        " (token required)"
-    } else {
-        ""
-    };
-    let site = Arc::new(Site::new(config, mode, build_id(), feed.state.clone()).with_token(token));
+    let login = tokens.as_deref().map(login_note).unwrap_or_default();
+    let site =
+        Arc::new(Site::new(config, mode, build_id(), feed.state.clone()).with_tokens(tokens));
     eprintln!("hermes-beaver: web view on http://{addr}/{login}");
 
     let server = Arc::new(server);
@@ -99,8 +96,8 @@ struct Site {
     hostname: String,
     name: String,
     mascot_title: String,
-    /// `[web] token_file`'s token, which every request must carry when set.
-    token: Option<String>,
+    /// `[web] token_file`'s tokens, one of which every request must carry when set.
+    tokens: Option<Vec<DeviceToken>>,
     /// Agent id -> (image, content type), from `[agents]`.
     avatars: HashMap<String, (Vec<u8>, &'static str)>,
     state: Mutex<Arc<State>>,
@@ -174,14 +171,14 @@ impl Site {
             },
             name: view::animal_name(&config.ui),
             mascot_title: view::mascot_title(&config.ui),
-            token: None,
+            tokens: None,
             avatars: load_avatars(config),
             state: Mutex::new(Arc::new(state)),
         }
     }
 
-    fn with_token(mut self, token: Option<String>) -> Self {
-        self.token = token;
+    fn with_tokens(mut self, tokens: Option<Vec<DeviceToken>>) -> Self {
+        self.tokens = tokens;
         self
     }
 
@@ -230,12 +227,12 @@ impl Site {
                 "This page answers to its IP address or LAN name only.\n",
             );
         }
-        if let Some(token) = &self.token
-            && !carries_token(auth, token)
+        if let Some(tokens) = &self.tokens
+            && !carries_token(auth, tokens)
         {
             return Reply::text(
                 401,
-                "This dashboard needs its token. The desktop app asks for it; in a browser, \
+                "This dashboard needs its token. The app asks for it; in a browser, \
                  sign in with any user name and the token as the password.\n",
             )
             .with(
@@ -373,17 +370,39 @@ fn local_host(host: &str) -> bool {
         && (!name.contains('.') || LOCAL.iter().any(|s| name.ends_with(s)))
 }
 
-/// Whether an `Authorization` header carries `token`: as a bearer token (the
+/// The start-up line's note on who may come in: " (token required)", with the
+/// devices when the token file names any, so the journal shows a removed one is gone.
+fn login_note(tokens: &[DeviceToken]) -> String {
+    if tokens.iter().all(|t| t.name.is_empty()) {
+        return " (token required)".into();
+    }
+    let names: Vec<&str> = tokens
+        .iter()
+        .map(|t| match t.name.as_str() {
+            "" => "unnamed",
+            name => name,
+        })
+        .collect();
+    format!(" (token required; devices: {})", names.join(", "))
+}
+
+/// Whether an `Authorization` header carries one of `tokens`: as a bearer token (the
 /// desktop app) or as the password of HTTP Basic, under any user name (a browser's
 /// sign-in prompt).
-fn carries_token(auth: Option<&str>, token: &str) -> bool {
+fn carries_token(auth: Option<&str>, tokens: &[DeviceToken]) -> bool {
     use base64::Engine;
     let Some((scheme, value)) = auth.and_then(|a| a.trim().split_once(' ')) else {
         return false;
     };
     let value = value.trim();
+    // Every token is compared, so the time doesn't tell which one matched.
+    let known = |given: &[u8]| {
+        tokens
+            .iter()
+            .fold(false, |hit, t| hit | same(given, t.token.as_bytes()))
+    };
     if scheme.eq_ignore_ascii_case("bearer") {
-        return same(value.as_bytes(), token.as_bytes());
+        return known(value.as_bytes());
     }
     if !scheme.eq_ignore_ascii_case("basic") {
         return false;
@@ -392,7 +411,7 @@ fn carries_token(auth: Option<&str>, token: &str) -> bool {
         return false;
     };
     match pair.iter().position(|&b| b == b':') {
-        Some(colon) => same(&pair[colon + 1..], token.as_bytes()),
+        Some(colon) => known(&pair[colon + 1..]),
         None => false,
     }
 }
@@ -567,7 +586,7 @@ mod tests {
             );
         }
         let site = Site::new(&config, &Mode::Live, "1".into(), State::default())
-            .with_token(Some("t".repeat(20)));
+            .with_tokens(Some(vec![device("", &"t".repeat(20))]));
         let ok = site.reply(
             &Method::Get,
             "/avatar/susel",
@@ -629,9 +648,47 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
+    fn device(name: &str, token: &str) -> DeviceToken {
+        DeviceToken {
+            name: name.into(),
+            token: token.into(),
+        }
+    }
+
+    #[test]
+    fn each_device_has_its_own_token() {
+        let (phone, tablet) = ("p".repeat(32), "t".repeat(32));
+        let all = vec![
+            device("", TOKEN),
+            device("phone", &phone),
+            device("tablet", &tablet),
+        ];
+        assert_eq!(
+            login_note(&all),
+            " (token required; devices: unnamed, phone, tablet)"
+        );
+        assert_eq!(login_note(&all[..1]), " (token required)");
+        let status = |tokens: &[DeviceToken], token: &str| {
+            let site = site(State::default()).with_tokens(Some(tokens.to_vec()));
+            let auth = format!("Bearer {token}");
+            site.reply(&Method::Get, "/state.json", None, Some(&auth), 0)
+                .status
+        };
+        for token in [TOKEN, &phone, &tablet] {
+            assert_eq!(status(&all, token), 200);
+        }
+        assert_eq!(status(&all, "phone"), 401, "a name is not a token");
+        // The phone is lost: its line goes, the others stay in.
+        let left = [all[0].clone(), all[2].clone()];
+        assert_eq!(status(&left, &phone), 401);
+        assert_eq!(status(&left, TOKEN), 200);
+        assert_eq!(status(&left, &tablet), 200);
+        assert_eq!(status(&[], TOKEN), 401, "no tokens let nobody in");
+    }
+
     #[test]
     fn a_token_guards_every_route() {
-        let site = site(State::default()).with_token(Some(TOKEN.into()));
+        let site = site(State::default()).with_tokens(Some(vec![device("", TOKEN)]));
         let with = |path: &str, auth: Option<&str>| {
             site.reply(&Method::Get, path, Some("susel:8788"), auth, 0)
         };
@@ -765,7 +822,7 @@ mod tests {
 
     #[test]
     fn reads_the_token_from_the_request_over_http() {
-        let guarded = || site(State::default()).with_token(Some(TOKEN.into()));
+        let guarded = || site(State::default()).with_tokens(Some(vec![device("", TOKEN)]));
         let out = over_tcp(guarded(), "");
         assert!(out.starts_with("HTTP/1.1 401"), "{out}");
         assert!(out.contains("WWW-Authenticate: Basic"), "{out}");

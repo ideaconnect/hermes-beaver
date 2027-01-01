@@ -22,9 +22,10 @@ animal_name = "Beaver"   # its panel's title (shown in capitals); default: the a
 
 [web]
 listen = "<LAN address>:8788"   # `hermes-beaver web`; default 127.0.0.1:8788 (this machine only)
-# Every request must carry this file's token: the desktop app asks for it once, a browser
+# Every request must carry a token from this file: the app asks for it once, a browser
 # shows a sign-in prompt (any user name, the token as password). `make deploy` generates
-# the file when it's missing. Leave it out for no token, but never when a reverse proxy puts
+# the file with one token when it's missing; add a line "name token" per device (README,
+# Web view). Leave it out for no token, but never when a reverse proxy puts
 # the web view on the internet (README, Outside the LAN): the token is its only login.
 token_file = "/etc/secrets/hermes-beaver-web.token"
 

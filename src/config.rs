@@ -51,9 +51,10 @@ pub struct WebConfig {
     /// Address and port to listen on. The default is reachable from this machine
     /// only; set the LAN address to open it from others.
     pub listen: String,
-    /// A file holding the token every request must carry: the desktop app sends it
-    /// as a bearer token, a browser as the password of its sign-in prompt. Unset:
-    /// no token. Read when `web` starts; a leading `~/` is expanded.
+    /// A file holding the tokens, one per device; every request must carry one of
+    /// them: the app sends it as a bearer token, a browser as the password of its
+    /// sign-in prompt. Unset: no token. Read when `web` starts; a leading `~/` is
+    /// expanded.
     pub token_file: Option<String>,
 }
 
@@ -64,6 +65,14 @@ impl Default for WebConfig {
             token_file: None,
         }
     }
+}
+
+/// One device's token, so that a lost phone can be shut out by removing its line.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeviceToken {
+    /// Whose it is, for people only; empty for a line with just a token.
+    pub name: String,
+    pub token: String,
 }
 
 /// Shorter tokens could be guessed: the web view doesn't limit attempts.
@@ -290,28 +299,49 @@ impl Config {
         })
     }
 
-    /// The token from `[web] token_file`, or `None` when that's unset. A file that
-    /// can't be read or holds no usable token is an error, so the page never opens
-    /// up because a file went missing.
-    pub fn web_token(&self) -> Result<Option<String>> {
+    /// The tokens from `[web] token_file`, or `None` when that's unset: one per line,
+    /// `name token` or just `token`. A file that can't be read, holds no token or has
+    /// an unusable line is an error, so the page never opens up because a file went
+    /// missing.
+    pub fn web_tokens(&self) -> Result<Option<Vec<DeviceToken>>> {
         let Some(file) = &self.web.token_file else {
             return Ok(None);
         };
         let path = expand_tilde(file.trim(), dirs::home_dir());
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading web.token_file {}", path.display()))?;
-        let token = text.trim();
+        let mut tokens = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            // Messages name the line, never its contents: they end up in the journal.
+            let at = || format!("web.token_file {}, line {}", path.display(), i + 1);
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (name, token) = match words[..] {
+                [] => continue,
+                [token] => ("", token),
+                [name, token] => (name, token),
+                _ => bail!("{}: expected \"name token\" or just a token", at()),
+            };
+            ensure!(
+                token.len() >= MIN_TOKEN_LEN,
+                "{}: a token must have at least {MIN_TOKEN_LEN} characters",
+                at()
+            );
+            ensure!(
+                token.bytes().all(|b| b.is_ascii_graphic()),
+                "{}: a token must be printable ASCII",
+                at()
+            );
+            tokens.push(DeviceToken {
+                name: name.to_owned(),
+                token: token.to_owned(),
+            });
+        }
         ensure!(
-            token.len() >= MIN_TOKEN_LEN,
-            "web.token_file {} must hold a token of at least {MIN_TOKEN_LEN} characters",
+            !tokens.is_empty(),
+            "web.token_file {} holds no token",
             path.display()
         );
-        ensure!(
-            token.bytes().all(|b| b.is_ascii_graphic()),
-            "web.token_file {}: the token must be printable ASCII, without spaces",
-            path.display()
-        );
-        Ok(Some(token.to_owned()))
+        Ok(Some(tokens))
     }
 
     /// The monitor's daily schedule (validated at load).
@@ -572,8 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn web_token_comes_from_its_file() {
-        assert_eq!(Config::default().web_token().unwrap(), None);
+    fn web_tokens_come_from_their_file() {
+        assert!(Config::default().web_tokens().unwrap().is_none());
         let dir = std::env::temp_dir().join(format!("hb-token-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let with = |name: &str, text: &str| {
@@ -581,20 +611,52 @@ mod tests {
             std::fs::write(&path, text).unwrap();
             let mut c = Config::default();
             c.web.token_file = Some(path.display().to_string());
-            c.web_token()
+            c.web_tokens().map(|tokens| {
+                tokens
+                    .expect("a token file always asks for a token")
+                    .into_iter()
+                    .map(|t| (t.name, t.token))
+                    .collect::<Vec<_>>()
+            })
         };
+        let pair = |name: &str, token: &str| (name.to_owned(), token.to_owned());
         assert_eq!(
-            with("ok", "  0123456789abcdef0123\n").unwrap().as_deref(),
-            Some("0123456789abcdef0123"),
-            "surrounding whitespace and the newline are not part of it"
+            with("one", "  0123456789abcdef0123\n").unwrap(),
+            [pair("", "0123456789abcdef0123")],
+            "a file with just a token, as install.sh writes it"
         );
-        let err = |r: Result<Option<String>>| format!("{:#}", r.unwrap_err());
+        assert_eq!(
+            with(
+                "devices",
+                "0123456789abcdef0123\n\nphone  aaaaaaaaaaaaaaaaaaaa\r\ntablet\tbbbbbbbbbbbbbbbbbbbb"
+            )
+            .unwrap(),
+            [
+                pair("", "0123456789abcdef0123"),
+                pair("phone", "aaaaaaaaaaaaaaaaaaaa"),
+                pair("tablet", "bbbbbbbbbbbbbbbbbbbb"),
+            ]
+        );
+        let err = |r: Result<Vec<(String, String)>>| format!("{:#}", r.unwrap_err());
         assert!(err(with("short", "abc\n")).contains("at least 16"));
-        assert!(err(with("empty", "")).contains("at least 16"));
-        assert!(err(with("space", "0123456789 abcdef0123")).contains("without spaces"));
+        assert!(err(with("empty", "")).contains("holds no token"));
+        assert!(err(with("blank", " \n\n")).contains("holds no token"));
+        assert!(err(with("ascii", "phone 0123456789abcdefż")).contains("printable ASCII"));
+        // One bad line stops the web view, and the message doesn't repeat it.
+        let bad = err(with(
+            "bad",
+            "0123456789abcdef0123\nmy phone 0123456789abcdef",
+        ));
+        assert!(
+            bad.contains("line 2") && bad.contains("name token"),
+            "{bad}"
+        );
+        assert!(!bad.contains("0123456789abcdef"), "{bad}");
         let mut missing = Config::default();
         missing.web.token_file = Some(dir.join("missing").display().to_string());
-        assert!(err(missing.web_token()).contains("reading web.token_file"));
+        assert!(
+            format!("{:#}", missing.web_tokens().err().unwrap()).contains("reading web.token_file")
+        );
         let parsed = Config::parse("[web]\ntoken_file = \"/etc/secrets/t\"").unwrap();
         assert_eq!(parsed.web.token_file.as_deref(), Some("/etc/secrets/t"));
         std::fs::remove_dir_all(&dir).unwrap();

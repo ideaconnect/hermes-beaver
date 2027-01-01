@@ -42,7 +42,7 @@ header { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; mar
 #updated.late { color: var(--warn); }
 #updated.lost { color: var(--danger); font-weight: 700; }
 
-/* One column, what needs you first; from 1200 px the kiosk's grid, left column 60%. */
+/* One column, what needs you first; wider windows rearrange it below. */
 .grid {
   display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "needs" "tasks" "done" "mascot" "load";
@@ -100,22 +100,46 @@ header { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; mar
 #caption { font-size: 16px; font-weight: 700; }
 .counter { margin-top: 14px; font-size: 52px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
 
-@media (min-width: 1200px) {
+/* A tablet held upright: the lists that need reading keep the full width. */
+@media (min-width: 700px) and (max-width: 959.98px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "needs needs" "tasks tasks" "done load" "done mascot";
+    grid-template-rows: auto auto auto 1fr;
+  }
+  #art { --avail: calc((100vw - 48px) / 2 - 38px); }
+}
+/* A tablet on its side, a desktop window: the kiosk's grid. */
+@media (min-width: 960px) {
   .grid {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     grid-template-areas: "tasks load" "needs mascot" "done mascot";
   }
   #art { --avail: calc((100vw - 48px) * .4 - 44px); }
 }
-@media (max-width: 700px) {
-  #banner { order: 3; flex-basis: 100%; }
-}
-/* Phones: a row's status goes under its title, which keeps the full width. */
-@media (max-width: 520px) {
-  .task, .done { flex-wrap: wrap; row-gap: 2px; }
-  .task .main, .done .main { flex-basis: calc(100% - 52px); }
-  .task .status, .done .outcome { margin-left: 52px; padding-top: 0; text-align: left; }
+/* Where a row is narrow, its status goes under its title, which keeps the full width:
+   finished tasks in half a tablet, every list on a phone. */
+@media (max-width: 520px), (min-width: 700px) and (max-width: 959.98px) {
+  .done { flex-wrap: wrap; row-gap: 2px; }
+  .done .main { flex-basis: calc(100% - 52px); }
+  .done .outcome { margin-left: 52px; padding-top: 0; text-align: left; }
   .done .age { padding-top: 0; }
+}
+@media (max-width: 699.98px) {
+  body { padding: 10px; }
+  header { gap: 4px 12px; margin: 0 4px 10px; }
+  #host { font-size: 17px; }
+  .when { display: flex; flex-wrap: wrap-reverse; justify-content: flex-end; align-items: baseline; gap: 0 10px; }
+  .clock { order: 2; font-size: 17px; }
+  #banner { order: 3; flex-basis: 100%; }
+  .grid { gap: 10px; }
+  .panel { padding: 12px 14px; }
+  #art { --avail: calc(100vw - 50px); }
+}
+@media (max-width: 520px) {
+  .task { flex-wrap: wrap; row-gap: 2px; }
+  .task .main { flex-basis: calc(100% - 52px); }
+  .task .status { margin-left: 52px; padding-top: 0; text-align: left; }
 }
 </style>
 </head>
