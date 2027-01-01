@@ -9,7 +9,7 @@ A lightweight, full-screen dashboard that runs next to [Hermes Agent](https://gi
 - a red banner when Hermes itself is unhealthy;
 - a clock with ticking seconds, so you can tell at a glance that the screen isn't frozen;
 - a read-only web page with the same dashboard, for the other computers and phones on your LAN, or from anywhere behind a reverse proxy;
-- a desktop app ([Tauri](https://tauri.app), on the system's web view) that opens that page in a window of its own or full screen, with a token.
+- a desktop app ([Tauri](https://tauri.app), on the system's web view) that opens that page in a window of its own or full screen, with a token, and the same app for [Android phones and tablets](#android-app).
 
 Hermes's cron gate scripts report what they hand to the agents and how it ended, with `hermes-beaver call sync` (see [REPORTING.md](REPORTING.md)). The model never reports anything: there is no MCP server and nothing about the dashboard in any prompt, so it costs no tokens.
 
@@ -40,6 +40,7 @@ make demo      # run the demo locally (works under WSLg)
 make demo-web  # the web view on made-up data: http://127.0.0.1:8788/
 make desktop   # the desktop app, a release build (see Desktop app)
 make desktop-test  # its rustfmt, clippy and tests
+make android-apk   # the Android app, a signed APK (see Android app)
 make desktop-test-fedora  # the same in a Fedora container, for hosts without the WebKitGTK headers
 make desktop-rpm   # the desktop app's RPM for Fedora (see Desktop app)
 ```
@@ -49,7 +50,7 @@ make desktop-rpm   # the desktop app's RPM for Fedora (see Desktop app)
 Deployment targets and per-host config live in `secrets/`, which is gitignored:
 
 ```sh
-cp -r secrets.example secrets
+cp -r secrets.example/. secrets
 $EDITOR secrets/deploy.env secrets/config.toml secrets/sway.conf
 mkdir -p secrets/avatars && cp ~/somewhere/susel.png secrets/avatars/   # optional, see [agents]
 make deploy
@@ -213,3 +214,25 @@ hermes-beaver-desktop                           # or "hermes-beaver" in the app 
 ```
 
 It isn't signed and comes from no repository, so updates are by hand: a build with a higher `version` (in `desktop/Cargo.toml`) installs over the old one with the same command; one with the same version needs `sudo dnf reinstall`.
+
+## Android app
+
+The desktop app built for Android: the same page, setup form, address rules and live updates, on the phone's own web view. Install the APK on your own devices; it isn't on Google Play.
+
+- **First launch** asks for the address and token, as on a desktop. Give each device [its own token](#web-view); the QR code there saves typing it. The link under the dashboard changes either later.
+- **Phones** stay upright; tablets turn. The page picks its layout by width.
+- **The screen stays on** while the app is in front. In the background it asks for nothing, and it updates at once when you come back.
+- **Links** to GitHub open in the browser or GitHub's app.
+- **Updates:** changes to the page arrive with the dashboard's deploy. Changes to the app itself need a new APK.
+
+```sh
+rustup target add aarch64-linux-android
+cargo install tauri-cli --version "^2" --locked
+make android-apk                                      # desktop/dist/hermes-beaver.apk
+make android-apk ANDROID_TARGETS="aarch64 x86_64"     # one that runs on the emulator too
+adb install -r desktop/dist/hermes-beaver.apk
+```
+
+It needs the Android SDK (platform 37) with an NDK, in `~/Android/Sdk` unless `ANDROID_HOME` says otherwise, and a JDK (Android Studio's is found by itself). The first build makes the signing key, `secrets/android.jks`, and its password, `secrets/android.properties`. Keep a copy of both: with another key, Android refuses the update until you uninstall the app, which forgets the address and token.
+
+From the emulator, a web view on the build machine (`make demo-web`) is at `10.0.2.2:8788`.

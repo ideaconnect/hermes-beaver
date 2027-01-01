@@ -136,6 +136,7 @@ impl Gateway {
     }
 
     /// Remembers the window's state for the next start.
+    #[cfg(desktop)]
     pub fn remember_fullscreen(&self, on: bool) {
         if self.settings().fullscreen != on {
             self.update(|s| s.fullscreen = on);
@@ -159,7 +160,7 @@ impl Gateway {
                     vec![],
                 )
             }
-            (&Method::POST, "/__app/setup") => (self.setup(req.body()), vec![]),
+            (&Method::POST, "/__app/setup") => (self.setup(sent_form(req)), vec![]),
             (&Method::POST, "/__app/fullscreen") => {
                 let to = if query.split('&').any(|p| p == "to=off") {
                     Some(false)
@@ -319,6 +320,20 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
         .expect("static headers")
 }
 
+/// Where `android.js` puts the setup form: Android's web view doesn't pass a request's
+/// body on. No other site can send it, as a browser asks (`OPTIONS`) before sending a
+/// header like this across origins, and the gateway
+/// never agrees.
+const FORM_HEADER: &str = "x-setup-form";
+
+/// The setup form's fields: the request's body, or the header on Android.
+fn sent_form(req: &Request<Vec<u8>>) -> &[u8] {
+    match req.headers().get(FORM_HEADER) {
+        Some(form) if req.body().is_empty() => form.as_bytes(),
+        _ => req.body(),
+    }
+}
+
 /// `application/x-www-form-urlencoded`, as the setup form sends it.
 fn parse_form(body: &[u8]) -> Vec<(String, String)> {
     String::from_utf8_lossy(body)
@@ -476,6 +491,35 @@ mod tests {
 
     fn hdr<'a>(r: &'a Response<Vec<u8>>, name: &str) -> Option<&'a str> {
         r.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// Android's web view passes no request body on: the form comes in a header.
+    #[test]
+    fn setup_takes_the_form_from_a_header() {
+        let s = setup("header", Fake::wanting(TOKEN), None);
+        let mut sent = request(Method::POST, "/__app/setup", "");
+        let form = format!("server=beaver.example.com&token={TOKEN}");
+        sent.headers_mut()
+            .insert(FORM_HEADER, form.parse().unwrap());
+        assert!(body(&s.gateway.handle(&sent).0).contains("Connected"));
+        let saved = s.gateway.settings();
+        assert_eq!(saved.server, "https://beaver.example.com");
+        assert_eq!(saved.token, TOKEN);
+        // Another site's page would have to ask first, and isn't let in.
+        let asked = request(Method::OPTIONS, "/", "");
+        assert_eq!(
+            s.gateway.handle(&asked).0.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        let asked = request(Method::OPTIONS, "/__app/setup", "");
+        let (refused, _) = s.gateway.handle(&asked);
+        assert!(!refused.status().is_success());
+        assert!(
+            refused
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
     }
 
     #[test]
