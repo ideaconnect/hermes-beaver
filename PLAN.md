@@ -454,3 +454,15 @@ The owner took the dashboard off susel's monitor (he may unplug it) and watches 
   - **`make desktop-test-fedora`** runs the crate's rustfmt, clippy and tests in the same image, for hosts without the WebKitGTK headers (susel has none).
   - **Checked** on a clean `fedora:44`: the RPM installed, and the app, under Xvfb with its settings pointing at `https://taskforce.idct.tech` and the token, showed the live dashboard. WebKitGTK's bubblewrap sandbox can't start in an unprivileged container, so that run used `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`; a desktop doesn't need it.
 - **Not done:** a CI job that builds the RPM; signing it, or a repository for updates; aarch64.
+
+## 17. A token per device, layouts for tablets and phones (2027-01-01)
+
+The owner wants the dashboard on an Android phone and tablet too. The way in from outside stays §16's: Cloudflare, Caddy and the token.
+
+- **One token per device.** `[web] token_file` holds one token per line, `name token` or just `token`, so a file from before works unchanged. A lost phone is shut out by removing its line, without entering a new token on every other device. A name is for people only: it's in the start-up line in the journal, and no request can use it. Any unusable line stops the web view, as a bad file did before; the message gives the line's number, never its contents. Every token is compared on each request, so the time doesn't tell which one matched.
+  - Not separate users or a login page with sessions: one person reads one read-only page.
+  - Read at start, as before. Adding or removing a device needs a restart of the unit, which open pages survive.
+- **Three layouts in the one page**, by width, so the browser, the desktop app and Android share them:
+  - from 960 px (a tablet on its side; 1200 px until now): the kiosk's grid;
+  - 700 to 960 px (a tablet held upright): "Needs you" and the tasks at full width, then the finished tasks beside the system load and the animal. This used to be the phone's single column, stretched;
+  - below 700 px: one column, "Needs you" first, with narrower margins and the header on one line.

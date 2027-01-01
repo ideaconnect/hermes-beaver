@@ -108,7 +108,7 @@ animal_name = "Beaver"       # its panel's title (shown in capitals); default: t
 
 [web]
 listen = "127.0.0.1:8788"    # `hermes-beaver web`; set the LAN address to open it from other computers
-token_file = "/etc/secrets/hermes-beaver-web.token"   # require this token; default: none
+token_file = "/etc/secrets/hermes-beaver-web.token"   # require a token from this file, one per device; default: none
 
 [agents.susel]               # one table per agent id that reporters send as `agent`
 name = "Suseł"               # shown in its rows; default: the id, capitalised
@@ -135,10 +135,28 @@ Brightness is separate: `[brightness] method = "off"` stops the DDC/CI dimming a
 
 `hermes-beaver web` serves the dashboard as a page for other computers and phones on the LAN, at the address in `[web] listen`. It's read-only: no buttons and no TLS of its own, so keep it on the LAN or behind a reverse proxy ([Outside the LAN](#outside-the-lan)). It runs as its own process, so it keeps working while the kiosk or sway is down, and it never writes to the store (reconciliation stays with the kiosk).
 
-With `[web] token_file` set, every request must carry the token in that file (surrounding whitespace aside; at least 16 printable characters): the [desktop app](#desktop-app) asks for it once and sends it as `Authorization: Bearer`, and a browser gets a sign-in prompt, where any user name and the token as the password let it in. The file is read when the web view starts: after changing it, `systemctl --user restart hermes-beaver-web`. If it can't be read, the web view doesn't start, rather than open up. Without `token_file` there's no login.
+With `[web] token_file` set, every request must carry a token from that file: the [desktop app](#desktop-app) asks for it once and sends it as `Authorization: Bearer`, and a browser gets a sign-in prompt, where any user name and the token as the password let it in. Without `token_file` there's no login.
+
+The file holds one token per line (at least 16 printable characters), with the device's name in front if you like; a line with just a token, as `make deploy` generates it, is fine too, and comments aren't allowed. Give each device its own, so a lost phone can be shut out while the others stay signed in:
+
+```text
+0123456789abcdef…
+phone fedcba9876543210…
+tablet 00112233445566…
+```
+
+```sh
+F=/etc/secrets/hermes-beaver-web.token
+echo "phone $(openssl rand -hex 32)" | sudo tee -a $F      # let a device in
+sudo sed -i '/^phone /d' $F                                # shut it out
+systemctl --user restart hermes-beaver-web                 # after either
+sudo awk '$1 == "phone" {printf "%s", $2}' $F | qrencode -t ansiutf8   # its token as a QR code, to copy with a phone's camera
+```
+
+The file is read when the web view starts, and the start-up line in the journal names the devices. If it can't be read, holds no token or has a line that isn't one, the web view doesn't start, rather than open up.
 
 The page shows what the kiosk shows, plus:
-- **Full lists** instead of "+N more" (finished tasks still stop at `finished_rows`). Wide windows get the kiosk's grid; narrow ones, a phone included, one column with "Needs you" first.
+- **Full lists** instead of "+N more" (finished tasks still stop at `finished_rows`). From 960 px wide (a tablet on its side) it uses the kiosk's grid. From 700 px (a tablet held upright) "Needs you" and the tasks take the full width, above the finished tasks beside the system load and the animal. Narrower, a phone, it's one column with "Needs you" first.
 - The **monitor's state**: "Screen on until 23:00", "Screen in standby until 09:00", "Screen off: vacation". It's the requested and scheduled state: a key press on the dashboard machine can light the screen for a while without changing it.
 - **Links** to GitHub on a task's issue or PR (only `https://github.com/` links; titles stay masked).
 - The host's time, and how old the data is: amber after 30 s without an update, "*name* not responding" after 2 minutes. The browser tab's title counts what needs you, `(2) Beaver · hermes`, and gets a `⚠` while the health banner is up.
