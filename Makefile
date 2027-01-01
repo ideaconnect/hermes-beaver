@@ -39,4 +39,5 @@ deploy: check-env build
 	scp -q $(BIN) deploy/* $(DEPLOY_HOST):$(STAGE)/
 	@if [ -f secrets/config.toml ]; then scp -q secrets/config.toml $(DEPLOY_HOST):$(STAGE)/config.toml; fi
 	@if [ -f secrets/sway.conf ]; then scp -q secrets/sway.conf $(DEPLOY_HOST):$(STAGE)/sway-host.conf; fi
+	@if [ -d secrets/avatars ]; then scp -q -r secrets/avatars $(DEPLOY_HOST):$(STAGE)/avatars; fi
 	$(SSH) $(DEPLOY_HOST) "DEPLOY_USER=$(DEPLOY_USER) bash $(STAGE)/install.sh $(STAGE) && rm -rf $(STAGE)"

@@ -50,6 +50,13 @@ elif [ ! -f "$CONFIG" ]; then
     user_install -m 644 "$STAGE/default.toml" "$CONFIG"; echo "wrote an empty default"
 else echo "kept existing $CONFIG"; fi
 
+step "Avatars -> $USER_HOME/.config/hermes-beaver/avatars (from secrets/avatars)"
+if [ -d "$STAGE/avatars" ]; then
+    for f in "$STAGE"/avatars/*; do
+        [ -f "$f" ] && user_install -m 644 "$f" "$USER_HOME/.config/hermes-beaver/avatars/$(basename "$f")" && echo "installed $(basename "$f")"
+    done
+else echo "none"; fi
+
 step "systemd user units (dashboard, web view) and sway config"
 BEFORE=$(kiosk_sum)
 user_install -m 644 "$STAGE/hermes-beaver.service" "$USER_HOME/.config/systemd/user/hermes-beaver.service"
@@ -132,8 +139,7 @@ systemctl --no-pager --lines=0 status $KIOSK || true
 as_user systemctl --user --no-pager --lines=5 status hermes-beaver.service || true
 as_user systemctl --user --no-pager --lines=3 status hermes-beaver-web.service || true
 
-step "Restart a running MCP server so Hermes respawns it on the new binary"
-if pkill -u "$USER_NAME" -f 'hermes-beaver mcp'; then echo "stopped the old MCP server"; else echo "none running"; fi
-echo "Hermes respawns it on the next call. If this release added tools, send /reload-mcp to Hermes so the model sees them."
+step "Stop an MCP server left by an older release (there is none any more: the gate scripts report with call)"
+if pkill -u "$USER_NAME" -f 'hermes-beaver mcp'; then echo "stopped it: remove the beaver entry from Hermes's mcp_servers"; else echo "none running"; fi
 
 step "Done"

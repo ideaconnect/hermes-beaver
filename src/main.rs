@@ -7,7 +7,6 @@ mod health;
 mod hermes;
 mod idle;
 mod mask;
-mod mcp;
 mod metrics;
 mod reconcile;
 mod store;
@@ -54,16 +53,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the MCP server on stdio (spawned by Hermes).
-    Mcp,
-    /// Run one tool and print its JSON result, for scripts.
+    /// Run one tool and print its JSON result, for scripts (see REPORTING.md).
     ///
     /// Exit status: 0 on success, 2 for invalid arguments or unknown tools,
     /// 1 for internal errors.
     Call {
         /// Tool name, e.g. task_start
         tool: String,
-        /// Tool arguments as a JSON object
+        /// Tool arguments as a JSON object; `-` reads them from stdin (for large ones,
+        /// such as a `sync` snapshot)
         #[arg(default_value = "{}")]
         json: String,
     },
@@ -128,11 +126,17 @@ fn main() -> Result<()> {
             };
             web::serve(&config, &mode, &store_path)
         }
-        Some(Command::Mcp) => {
-            let mut store = Store::open(&store_path)?;
-            mcp::serve(&mut store, &config.monitor())
-        }
         Some(Command::Call { tool, json }) => {
+            let json = if json == "-" {
+                let mut buf = String::new();
+                if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf) {
+                    eprintln!("hermes-beaver call: reading the arguments from stdin: {e}");
+                    std::process::exit(2);
+                }
+                buf
+            } else {
+                json
+            };
             std::process::exit(run_call(&store_path, &config.monitor(), &tool, &json))
         }
         Some(Command::Display { action }) => {
